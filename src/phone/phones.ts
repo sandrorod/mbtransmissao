@@ -16,6 +16,15 @@ export interface PhoneStats {
   freezes: number;
   /** O que o próprio celular diz que está mandando (e por que reduziu). */
   sent: PhoneSenderStats | null;
+  /**
+   * Caminho do vídeo: direto pela rede local, dando a volta pela internet (o roteador não deixa os aparelhos
+   * se falarem: rede com isolamento de clientes) ou por um servidor TURN. null = ainda não se sabe.
+   */
+  path: 'direto' | 'internet' | 'turn' | null;
+  /** Tempo de ida e volta até o celular, em ms. */
+  rttMs: number | null;
+  /** Reserva de imagem aplicada agora (sobe sozinha quando a rede engasga). */
+  bufferMs: number;
 }
 
 interface Peer {
@@ -37,6 +46,10 @@ interface Peer {
   still: number;
   /** Imagem parada (Wi‑Fi caiu, app do celular foi para o fundo): o master pode assumir. */
   stalled: boolean;
+  /** Reserva de imagem atual (ms), travadas já contadas e desde quando não trava. */
+  buffer: number;
+  freezesSeen: number;
+  calmSince: number;
 }
 
 /** Mensagem do chat entre o operador e um celular. */
@@ -52,11 +65,25 @@ export interface ChatMessage {
  * "travadinhas". 300 ms cobre a maioria das rajadas e ainda é imperceptível numa transmissão.
  */
 const JITTER_BUFFER_MS = 300;
+/** Reserva máxima quando a rede está ruim (5G, Wi‑Fi de ginásio): troca até 1,5 s de atraso por imagem sem travar. */
+const JITTER_BUFFER_MAX_MS = 1500;
+/** Depois de 1 min sem travadas a reserva volta a diminuir aos poucos. */
+const JITTER_CALM_MS = 60_000;
+
+/**
+ * Reserva de imagem (ms) conforme as travadas recentes: cada travada nova aumenta a reserva; um minuto sem
+ * travadas faz ela diminuir um passo. Todas as câmeras do celular (vídeo e som) usam a mesma, ficam em sincronia.
+ */
+export function nextJitterBuffer(current: number, newFreezes: number, calmMs: number): number {
+  if (newFreezes > 0) return Math.min(JITTER_BUFFER_MAX_MS, current + 300 * Math.min(newFreezes, 2));
+  if (calmMs >= JITTER_CALM_MS && current > JITTER_BUFFER_MS) return Math.max(JITTER_BUFFER_MS, current - 300);
+  return current;
+}
 
 /** Checagens de 1 s sem quadro novo para a imagem contar como parada. */
 const STALL_CHECKS = 2;
 
-const newPeer = (id: string, name: string): Peer => ({ id, name, pc: null, stream: null, state: 'conectando', stats: null, lastBytes: null, back: null, listening: false, sent: null, frames: 0, still: 0, stalled: false });
+const newPeer = (id: string, name: string): Peer => ({ id, name, pc: null, stream: null, state: 'conectando', stats: null, lastBytes: null, back: null, listening: false, sent: null, frames: 0, still: 0, stalled: false, buffer: JITTER_BUFFER_MS, freezesSeen: 0, calmSince: performance.now() });
 
 /**
  * Resposta com piso e partida de taxa para o vídeo do celular (parâmetros x-google-*, lidos pelo WebRTC de quem envia).
@@ -64,8 +91,11 @@ const newPeer = (id: string, name: string): Peer => ({ id, name, pc: null, strea
  * a imagem ficava "lavada" depois de um tempo conectado.
  */
 export function withVideoBitrate(sdp: string, maxKbps: number): string {
-  const start = Math.round(maxKbps * 0.8);
-  const min = Math.round(maxKbps * 0.35);
+  // Partida em metade do teto: começar alto numa rede fraca congestiona logo de cara e a conexão despenca
+  // ("começou mal"); o WebRTC sobe até o teto em poucos segundos quando a rede aguenta.
+  const start = Math.round(maxKbps * 0.5);
+  // Piso de 25%: forçar mais do que a rede entrega enche a fila do Wi‑Fi e vira imagem travada.
+  const min = Math.round(maxKbps * 0.25);
   const params = `x-google-start-bitrate=${start};x-google-min-bitrate=${min};x-google-max-bitrate=${maxKbps}`;
   const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
   const sections = sdp.split(/(?=^m=)/m);
@@ -78,6 +108,10 @@ export function withVideoBitrate(sdp: string, maxKbps: number): string {
       if (fmtp.test(out)) out = out.replace(fmtp, (_l, rest: string) => { const kept = rest.trim().replace(/^;+|;+$/g, ''); return `a=fmtp:${pt} ${kept ? `${kept};` : ''}${params}`; });
       else out = out.replace(new RegExp(`^(a=rtpmap:${pt} [^\\r\\n]*)`, 'm'), `$1${eol}a=fmtp:${pt} ${params}`);
     }
+    // H.264: o Estúdio responde com nível 3.1 (profile-level-id ...1f), que vai até 1280×720. O Safari do iPhone
+    // respeita esse teto e nunca mandava 1080p (imagem "não muito nítida"). Nível 5.1 (0x33) libera 1080p/4K;
+    // o Mac decodifica qualquer nível por hardware.
+    out = out.replace(/(profile-level-id=[0-9a-f]{4})([0-9a-f]{2})/gi, (all, head: string, level: string) => (parseInt(level, 16) < 0x33 ? `${head}33` : all));
     return out;
   }).join('');
 }
@@ -250,6 +284,11 @@ export class PhoneManager {
     return this.peers.get(phoneIdOf(deviceId))?.stats ?? null;
   }
 
+  /** Último relato do próprio celular (bateria etc.); não depende da medição do vídeo recebido. */
+  sentOf(deviceId: string): PhoneSenderStats | null {
+    return this.peers.get(phoneIdOf(deviceId))?.sent ?? null;
+  }
+
   private async collectStats(): Promise<void> {
     let changed = false;
     for (const peer of this.peers.values()) {
@@ -261,10 +300,21 @@ export class PhoneManager {
       if (!report) continue;
       let video: Record<string, number | string> | null = null;
       const codecs = new Map<string, string>();
+      const byId = new Map<string, Record<string, number | string | boolean>>();
+      let pairId = '';
       report.forEach((r: Record<string, number | string>) => {
+        byId.set(String(r.id), r);
         if (r.type === 'inbound-rtp' && r.kind === 'video') video = r;
         if (r.type === 'codec') codecs.set(String(r.id), String(r.mimeType ?? '').replace(/^video\//, ''));
+        if (r.type === 'transport' && r.selectedCandidatePairId) pairId = String(r.selectedCandidatePairId);
       });
+      if (!pairId) report.forEach((r: Record<string, number | string | boolean>) => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pairId = String(r.id); });
+      const pair = pairId ? byId.get(pairId) : undefined;
+      const local = pair ? byId.get(String(pair.localCandidateId)) : undefined;
+      const remote = pair ? byId.get(String(pair.remoteCandidateId)) : undefined;
+      const types = [local?.candidateType, remote?.candidateType];
+      const path: PhoneStats['path'] = !local || !remote ? null : types.includes('relay') ? 'turn' : types.every((t) => t === 'host') ? 'direto' : 'internet';
+      const rtt = pair && typeof pair.currentRoundTripTime === 'number' ? Math.round(pair.currentRoundTripTime * 1000) : null;
       if (!video) continue;
       const v = video as Record<string, number | string>;
       const bytes = Number(v.bytesReceived ?? 0);
@@ -276,6 +326,19 @@ export class PhoneManager {
       peer.still = frames > peer.frames ? 0 : peer.still + 1;
       peer.frames = frames;
       this.setStalled(peer, peer.still >= STALL_CHECKS);
+      // Reserva adaptativa: rede engasgando ganha mais folga; rede calma volta ao normal.
+      const freezes = Number(v.freezeCount ?? 0);
+      const fresh = Math.max(0, freezes - peer.freezesSeen);
+      peer.freezesSeen = freezes;
+      if (fresh > 0) peer.calmSince = now;
+      const buffer = nextJitterBuffer(peer.buffer, fresh, now - peer.calmSince);
+      if (buffer !== peer.buffer) {
+        if (buffer < peer.buffer) peer.calmSince = now;
+        peer.buffer = buffer;
+        for (const r of peer.pc.getReceivers()) {
+          try { (r as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = buffer; } catch { /* sem suporte */ }
+        }
+      }
       const received = Number(v.packetsReceived ?? 0);
       const lostPackets = Number(v.packetsLost ?? 0);
       peer.stats = {
@@ -287,6 +350,9 @@ export class PhoneManager {
         lost: received + lostPackets > 0 ? Math.round((lostPackets / (received + lostPackets)) * 1000) / 10 : 0,
         freezes: Number(v.freezeCount ?? 0),
         sent: peer.sent,
+        path,
+        rttMs: rtt,
+        bufferMs: peer.buffer,
       };
       changed = true;
     }
@@ -376,21 +442,39 @@ export class PhoneManager {
       this.emit();
       return;
     }
-    const data = event.dados as { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; retorno?: string | null } | null;
+    const data = event.dados as { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; retorno?: string | null; reinicio?: boolean } | null;
     const peer = this.peers.get(event.id);
     if (!peer || !data) return;
+    // Reinício de ICE (celular trocou de antena/rede): mesma conexão, a imagem continua no Programa.
+    if (data.sdp?.type === 'offer' && data.reinicio === true && peer.pc && peer.pc.connectionState !== 'closed' && peer.pc.signalingState === 'stable' && peer.stream) {
+      const pc = peer.pc;
+      try {
+        await pc.setRemoteDescription(data.sdp);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        const local = pc.localDescription?.toJSON();
+        const sdp = local?.sdp ? { ...local, sdp: withVideoBitrate(local.sdp, this.quality.mbps * 1000) } : local;
+        void window.studio.sendToPhone(peer.id, { t: 'sinal', dados: { sdp } });
+        window.studio.liveLog(`celular ${peer.name}: reiniciando a conexão (troca de rede/antena)`);
+        return;
+      } catch {
+        // Não deu na mesma conexão: o celular manda uma oferta nova em seguida.
+        return;
+      }
+    }
     if (data.sdp?.type === 'offer') {
       // Oferta nova (o celular reconectou ou trocou de rede): começa uma conexão nova.
       peer.pc?.close();
       // Mesmos STUN/TURN do celular: com TURN, o vídeo atravessa redes 4G que bloqueiam conexão direta.
       const pc = new RTCPeerConnection({ iceServers: this.ice });
       peer.pc = pc;
+      peer.freezesSeen = 0;
       peer.state = 'conectando';
       pc.ontrack = (e) => {
         if (peer.pc !== pc) return;
         // Um pequeno buffer de recepção troca 0,1 s de atraso por imagem sem engasgos no Wi‑Fi.
         try {
-          (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = JITTER_BUFFER_MS;
+          (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = peer.buffer;
         } catch {
           // Navegador sem esse ajuste: segue com o padrão.
         }

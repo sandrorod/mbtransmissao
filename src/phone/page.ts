@@ -91,6 +91,7 @@ export const PHONE_PAGE_HTML = `<!doctype html>
     <div class="meter" id="meter"><span>Som da transmissão</span><div class="meter-bar"><div class="meter-fill" id="meter-fill"></div></div></div>
   </div>
   <p class="hint hidden" id="listen-hint">Use fone de ouvido: sem ele, o som da transmissão volta pelo microfone deste celular.</p>
+  <p class="hint hidden" id="stay-hint">Mantenha esta tela aberta: o celular só envia a câmera com o link na tela (em outro app ou com a tela apagada a imagem para). A tela fica acesa sozinha enquanto compartilha.</p>
   <div class="row hidden" id="stop-row"><button class="danger" id="stop">Parar</button></div>
   <p class="hint">Mantenha esta página aberta e a tela ligada. O vídeo vai direto para o computador do Estúdio pela rede Wi‑Fi.</p>
 </main>
@@ -118,8 +119,8 @@ export const PHONE_PAGE_SCRIPT = `(() => {
   let stream = null, pc = null, events = null, facing = 'environment', micOn = true, wakeLock = null, removed = false;
   // Som do Programa que o Estúdio devolve (trilha de retorno) e se a pessoa quer ouvir.
   let back = null, backTrack = null;
-  // Ouvir a transmissão vem ligado; se a pessoa desligar, o celular lembra.
-  let listening = localStorage.getItem('estudio-celular-ouvir') !== '0';
+  // Ouvir a transmissão: sempre começa ligado ao compartilhar a câmera (a pessoa pode desligar na sessão).
+  let listening = true;
   let audioCtx = null, meterSource = null, analyser = null, meterFrame = 0;
   // Chat: histórico guardado neste celular (some ao limpar os dados do site).
   let chat = []; try { chat = JSON.parse(localStorage.getItem('estudio-celular-chat') || '[]'); if (!Array.isArray(chat)) chat = []; } catch (e) { chat = []; }
@@ -156,6 +157,48 @@ export const PHONE_PAGE_SCRIPT = `(() => {
     try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch (e) {}
   }
 
+  // Saiu da tela (outro app, tela apagada): o navegador para a câmera e solta o "manter a tela acesa".
+  // Na volta: pede de novo a tela acesa e, se a câmera ou o microfone foram encerrados, abre de novo e
+  // troca na mesma conexão (o Estúdio volta a receber sem reconectar).
+  let hiddenAt = 0;
+  async function recoverTracks() {
+    if (!stream || removed) return;
+    const deadVideo = stream.getVideoTracks().some((t) => t.readyState === 'ended');
+    const deadAudio = stream.getAudioTracks().some((t) => t.readyState === 'ended');
+    if (!deadVideo && !deadAudio) return;
+    try {
+      const fresh = await navigator.mediaDevices.getUserMedia({
+        video: deadVideo ? { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } : false,
+        audio: deadAudio ? { echoCancellation: listening, noiseSuppression: false, autoGainControl: false } : false,
+      });
+      for (const track of fresh.getTracks()) {
+        const old = stream.getTracks().find((t) => t.kind === track.kind);
+        // A faixa encerrada continua presa ao envio: troca pela nova no mesmo envio
+        if (pc) { const sender = pc.getSenders().find((x) => x.track && x.track.kind === track.kind); if (sender) await sender.replaceTrack(track); }
+        if (old) { stream.removeTrack(old); old.stop(); }
+        if (track.kind === 'audio') track.enabled = micOn;
+        stream.addTrack(track);
+      }
+      $('preview').srcObject = stream;
+      post({ t: 'falha', texto: 'voltou para a tela do link: câmera reaberta' });
+    } catch (e) {
+      status('Volte a tocar em “Compartilhar câmera”: a câmera foi fechada enquanto o celular estava em outra tela.', 'err');
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!stream || removed) return;
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      post({ t: 'falha', texto: 'saiu da tela do link (outro app ou tela apagada): a câmera pausa até voltar' });
+      return;
+    }
+    const away = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : 0;
+    hiddenAt = 0;
+    if (away > 0) post({ t: 'falha', texto: 'voltou para a tela do link depois de ' + away + ' s' });
+    keepAwake();
+    recoverTracks();
+  });
+
   // iPhone: som só toca se for liberado num toque. O toque em "Compartilhar câmera" libera o som e o medidor.
   function unlockAudio() {
     try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume().catch(() => {}); } catch (e) {}
@@ -167,6 +210,10 @@ export const PHONE_PAGE_SCRIPT = `(() => {
 
   async function start() {
     removed = false;
+    // Toda vez que compartilha a câmera, o "Ouvir transmissão" começa ligado (antes o celular lembrava se a
+    // pessoa tinha desligado uma vez e voltava desligado)
+    listening = true;
+    try { localStorage.setItem('estudio-celular-ouvir', '1'); } catch (e) {}
     unlockAudio();
     $('start').disabled = true;
     try {
@@ -183,6 +230,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
     $('stage').classList.add('ready');
     renderListen();
     $('stop-row').classList.remove('hidden');
+    $('stay-hint').classList.remove('hidden');
     $('mic').disabled = stream.getAudioTracks().length === 0;
     if ($('mic').disabled) $('mic').textContent = 'Sem microfone';
     localStorage.setItem('estudio-celular-nome', $('name').value.trim());
@@ -206,13 +254,16 @@ export const PHONE_PAGE_SCRIPT = `(() => {
     else if (m.t === 'qualidade') { const mbps = Number(m.mbps); quality = { mbps: mbps >= 2 && mbps <= 20 ? mbps : 6, prioridade: HINT[m.prioridade] !== undefined ? m.prioridade : 'equilibrio' }; if (pc) tune(pc); }
     else if (m.t === 'chat' && typeof m.texto === 'string') addMessage('them', m.texto);
     else if (m.t === 'removido') { removed = true; stop('O operador removeu este celular do Estúdio.'); }
+    else if (m.t === 'link-renovado') { removed = true; stop('O operador renovou o link. Abra o link ou QR Code novo para voltar.'); }
   }
 
   let pollRound = 0;
   function connect() {
     if (events) events.close();
     status('Conectando ao Estúdio…', 'wait');
-    const query = '?id=' + encodeURIComponent(phoneId) + '&nome=' + encodeURIComponent($('name').value.trim() || guess);
+    // Código novo a cada “Compartilhar câmera”: o Estúdio sabe que é uma entrada nova mesmo se a antiga ainda estiver na lista.
+    const conn = Math.random().toString(36).slice(2, 12);
+    const query = '?id=' + encodeURIComponent(phoneId) + '&nome=' + encodeURIComponent($('name').value.trim() || guess) + '&c=' + conn;
     if (!remote) {
       const source = new EventSource('/c/' + token + '/eventos' + query);
       events = source;
@@ -229,6 +280,8 @@ export const PHONE_PAGE_SCRIPT = `(() => {
         try {
           const r = await fetch('/c/' + token + '/espera' + query, { cache: 'no-store' });
           if (round !== pollRound) return;
+          // 404 = código do link não vale mais (o operador renovou o link).
+          if (r.status === 404) { onMessage({ t: 'link-renovado' }); return; }
           if (!r.ok) throw new Error(String(r.status));
           if (waiting) { status('Aguardando o Estúdio…', 'wait'); waiting = false; }
           const list = await r.json();
@@ -268,13 +321,43 @@ export const PHONE_PAGE_SCRIPT = `(() => {
       window.estudioConexao = s;
       $('stage').classList.toggle('on', s === 'connected');
       if (s === 'connected') { status('No Estúdio · ' + ($('name').value.trim() || guess), 'ok'); tune(current); reportStats(current); if (listening) post({ t: 'ouvir', on: true }); }
-      else if (s === 'failed') status('A conexão de vídeo caiu. Reconectando…', 'err');
+      else if (s === 'failed') { status('A conexão de vídeo caiu. Reconectando…', 'err'); reconnectSoon(current, 500); }
+      // 4G/5G: troca de antena ou de rede deixa a conexão "disconnected"; se não voltar em 4 s, refaz.
+      else if (s === 'disconnected') { status('Sinal fraco. Tentando manter a conexão…', 'wait'); reconnectSoon(current, 4000); }
       else if (s === 'connecting') status('Conectando o vídeo…', 'wait');
     };
     const description = await current.createOffer();
     await current.setLocalDescription(description);
     post({ t: 'sinal', dados: { sdp: current.localDescription, retorno: backTr && backTr.mid } });
   }
+
+  // Refaz a conexão de vídeo (nova oferta) se ela não se recuperar sozinha. Só uma tentativa por vez.
+  let reconnectTimer = 0;
+  function reconnectSoon(connection, ms) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      if (pc !== connection || !stream || removed) return;
+      const s = connection.connectionState;
+      if (s === 'connected' || (s === 'connecting' && ms > 1000)) return;
+      restartIce(connection).catch(() => offer().catch((e) => post({ t: 'falha', texto: 'reconexão: ' + (e && e.message ? e.message : e) })));
+    }, ms);
+  }
+
+  // Reinício de ICE: acha um caminho novo (outra antena, Wi‑Fi → 5G) na MESMA conexão. O vídeo volta sem o
+  // celular sair do Programa. Se não der, a reconexão completa (nova oferta) entra no lugar.
+  async function restartIce(connection) {
+    if (connection.signalingState !== 'stable' || connection.connectionState === 'closed') throw new Error('instável');
+    await loadIce();
+    try { connection.setConfiguration(Object.assign(connection.getConfiguration(), { iceServers: ice })); } catch (e) {}
+    const description = await connection.createOffer({ iceRestart: true });
+    await connection.setLocalDescription(description);
+    post({ t: 'sinal', dados: { sdp: connection.localDescription, retorno: back && back.mid, reinicio: true } });
+    // Sem resposta em 8 s: reconexão completa.
+    reconnectSoon(connection, 8000);
+  }
+
+  // Testes: força o reinício de ICE como numa troca de antena.
+  window.estudioReiniciar = () => (pc ? restartIce(pc).then(() => true, (e) => String(e)) : 'sem pc');
 
   // H.264 primeiro: o celular codifica por hardware. VP8 (o padrão) é por software e derruba os quadros em 1080p.
   function preferH264(connection) {
@@ -477,6 +560,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
 
   function stop(message) {
     clearInterval(statsTimer);
+    clearTimeout(reconnectTimer);
     if (events) { events.close(); events = null; }
     if (pc) { pc.close(); pc = null; }
     if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
