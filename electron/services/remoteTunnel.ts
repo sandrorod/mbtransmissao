@@ -9,6 +9,13 @@ const READY = /Registered tunnel connection/;
 const START_TIMEOUT_MS = 60000;
 const MAX_RESTARTS = 3;
 
+export interface FixedTunnel {
+  token: string;
+  url: string;
+  /** Certificado do servidor dos celulares (PEM), para o cloudflared confiar nele. */
+  certificate?: string;
+}
+
 /**
  * Celulares de outra rede (4G, outro Wi‑Fi): liga um túnel rápido da Cloudflare até o servidor local dos
  * celulares. Não precisa de conta nem de domínio; o endereço é aleatório e só serve com o código do link.
@@ -54,9 +61,16 @@ export class RemoteTunnel {
     await chmod(this.binary, 0o755);
   }
 
-  async start(port: number): Promise<void> {
+  /**
+   * Túnel fixo (domínio próprio): o túnel foi criado no painel da Cloudflare (Zero Trust › Tunnels) e aponta
+   * o endereço público para https://localhost:<porta> deste Mac. Aqui só se liga com o token dele.
+   */
+  private fixed: FixedTunnel | null = null;
+
+  async start(port: number, fixed: FixedTunnel | null = null): Promise<void> {
     this.wanted = true;
     this.restarts = 0;
+    this.fixed = fixed;
     if (this.child) return;
     await this.launch(port);
   }
@@ -70,11 +84,31 @@ export class RemoteTunnel {
       return;
     }
     if (!this.wanted || this.child) return;
-    this.set({ state: 'preparando', url: null, message: 'Abrindo o endereço público…' });
-    // O servidor dos celulares usa certificado próprio: o túnel fala com ele sem conferir o certificado (é o próprio Mac).
-    const child = spawn(this.binary, ['tunnel', '--no-autoupdate', '--url', `https://127.0.0.1:${port}`, '--no-tls-verify'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.set({ state: 'preparando', url: null, message: this.fixed ? `Ligando o túnel fixo (${this.fixed.url.replace(/^https:\/\//, '')})…` : 'Abrindo o endereço público…' });
+    const fixed = this.fixed;
+    // Só aqui a pasta existe com certeza (computador novo: é criada ao baixar o cloudflared). Sem o arquivo, o
+    // cloudflared fecha na hora com --origin-ca-pool; se não der para gravar, segue só com --no-tls-verify.
+    let caFile: string | null = null;
+    if (fixed?.certificate) {
+      const file = join(this.dir, 'estudio-origem.pem');
+      try {
+        await mkdir(this.dir, { recursive: true });
+        await writeFile(file, fixed.certificate, { encoding: 'utf8', mode: 0o600 });
+        caFile = file;
+      } catch (e) {
+        this.log(`túnel fixo: certificado não gravado (${e instanceof Error ? e.message : String(e)})`);
+      }
+      if (!this.wanted || this.child) return;
+    }
+    // Túnel rápido: o servidor dos celulares usa certificado próprio; o túnel fala com ele sem conferir (é o próprio Mac).
+    // Túnel fixo: o token vai pelo ambiente (não aparece na lista de processos); o destino é configurado no painel.
+    // Túnel fixo: o certificado do servidor dos celulares é deste Mac. Se a rota do painel não tiver "No TLS Verify",
+    // o cloudflared recusa (x509: unknown authority); estas opções são o padrão para a rota (o painel pode sobrepor).
+    const args = fixed ? ['tunnel', '--no-autoupdate', '--no-tls-verify', ...(caFile ? ['--origin-ca-pool', caFile] : []), '--url', `https://127.0.0.1:${port}`, 'run'] : ['tunnel', '--no-autoupdate', '--url', `https://127.0.0.1:${port}`, '--no-tls-verify'];
+    let lastError = '';
+    const child = spawn(this.binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: fixed ? { ...process.env, TUNNEL_TOKEN: fixed.token } : process.env });
     this.child = child;
-    let url: string | null = null;
+    let url: string | null = fixed?.url ?? null;
     let ready = false;
     const timer = setTimeout(() => {
       if (!ready && this.child === child) {
@@ -82,8 +116,25 @@ export class RemoteTunnel {
         child.kill();
       }
     }, START_TIMEOUT_MS);
+    let refused = false;
+    let lastOriginLog = 0;
     const read = (chunk: Buffer) => {
       const text = chunk.toString();
+      const problem = text.match(/(?:\bERR\b|failed to|error:)[^\n]*/i)?.[0];
+      if (problem) lastError = (fixed ? problem.replaceAll(fixed.token, '•••') : problem).slice(0, 300);
+      // Túnel fixo: a Cloudflare chega, mas não acha o Estúdio (rota do painel errada). Registra o motivo (no máx. 1/10 s).
+      const originError = fixed ? text.match(/ERR[^\n]*(Unable to reach the origin|origin service|connection refused|x509|tls:|bad gateway)[^\n]*/i) : null;
+      if (originError && Date.now() - lastOriginLog > 10_000) {
+        lastOriginLog = Date.now();
+        this.log(`túnel fixo não alcança o Estúdio: ${originError[0].replace(/^\S+\s+ERR\s*/, '').slice(0, 300)}`);
+      }
+      // Token errado ou túnel apagado no painel: o cloudflared tentaria para sempre. Para já e avisa.
+      if (fixed && !ready && !refused && /Failed to get tunnel|Unauthorized|token is invalid|Invalid tunnel secret/i.test(text)) {
+        refused = true;
+        this.log('túnel fixo: a Cloudflare recusou o token');
+        child.kill();
+        return;
+      }
       url ??= text.match(PUBLIC_URL)?.[0] ?? null;
       if (!ready && url && READY.test(text)) {
         ready = true;
@@ -104,10 +155,16 @@ export class RemoteTunnel {
         this.set({ state: 'desligado', url: null, message: null });
         return;
       }
-      this.log(`túnel caiu (código ${code ?? '?'})`);
-      if (this.restarts < MAX_RESTARTS) {
+      this.log(`túnel caiu (código ${code ?? '?'})${!ready && lastError ? `: ${lastError}` : ''}`);
+      if (fixed && !ready) {
+        // Token errado/apagado não melhora tentando de novo.
+        this.wanted = false;
+        this.set({ state: 'erro', url: null, message: refused ? 'A Cloudflare recusou o token do túnel fixo. Copie de novo em Zero Trust › Networks › Tunnels › seu túnel › Configure.' : 'O túnel fixo não ligou. Confira a internet e o token (Zero Trust › Networks › Tunnels).' });
+        return;
+      }
+      if (this.restarts < MAX_RESTARTS || fixed) {
         this.restarts++;
-        this.set({ state: 'preparando', url: null, message: 'O endereço público caiu; abrindo outro (o link muda)…' });
+        this.set({ state: 'preparando', url: null, message: fixed ? 'O túnel fixo caiu; religando (o link continua o mesmo)…' : 'O endereço público caiu; abrindo outro (o link muda)…' });
         setTimeout(() => { if (this.wanted && !this.child) void this.launch(port); }, 2000);
       } else {
         this.wanted = false;

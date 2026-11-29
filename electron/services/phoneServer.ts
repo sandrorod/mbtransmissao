@@ -18,6 +18,8 @@ interface Phone {
   /** Última vez que o celular apareceu (consulta longa: some se parar de buscar). */
   seen: number;
   ping: ReturnType<typeof setInterval>;
+  /** Código de cada “Compartilhar câmera” no celular: mudou = o celular abriu de novo (recomeça do zero). */
+  conn?: string;
 }
 
 /** Servidores para o vídeo achar caminho entre redes diferentes (STUN; TURN quando configurado). */
@@ -89,6 +91,8 @@ export class PhoneServer {
   private removed = new Map<string, number>();
   /** STUN/TURN entregues ao celular (e usados pela tela do Estúdio). */
   ice: IceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+  /** STUN/TURN na hora do pedido (credenciais TURN da Cloudflare são renovadas). Sem ele, usa `ice`. */
+  iceProvider: (() => Promise<IceServer[]>) | null = null;
   port = 0;
   error: string | null = null;
 
@@ -153,7 +157,9 @@ export class PhoneServer {
         const server = createServer({ key: this.stored.key, cert: this.stored.cert }, (req, res) => this.handle(req, res));
         const ok = await new Promise<boolean>((resolve) => {
           server.once('error', () => resolve(false));
-          server.listen(port, '0.0.0.0', () => resolve(true));
+          // '::' = IPv4 e IPv6 juntos: o túnel fixo da Cloudflare aponta para "localhost", que no Mac é tentado
+          // primeiro em IPv6 (::1); só com IPv4 a Cloudflare dava 502.
+          server.listen({ port, host: '::', ipv6Only: false }, () => resolve(true));
         });
         if (ok) {
           this.server = server;
@@ -168,11 +174,19 @@ export class PhoneServer {
     }
   }
 
-  /** Link novo: o antigo deixa de aceitar celulares (os já conectados continuam). */
+  /**
+   * Renova o link: o antigo para de funcionar na hora. Os celulares que entraram por ele são desconectados
+   * (não conseguiriam mais conversar com o Estúdio) e veem o aviso para abrir o link novo; podem voltar já.
+   */
   async newToken(): Promise<void> {
     if (!this.stored) return;
     this.stored.token = randomBytes(18).toString('base64url');
     await writeFile(this.file, JSON.stringify(this.stored), { encoding: 'utf8', mode: 0o600 });
+    for (const phone of [...this.phones.values()]) {
+      this.push(phone, { t: 'link-renovado' });
+      this.drop(phone);
+      phone.res?.end();
+    }
   }
 
   list(): PhoneInfo[] {
@@ -274,8 +288,12 @@ export class PhoneServer {
     if (parts[2] === 'eventos' && req.method === 'GET') return this.subscribe(url, req, res);
     if (parts[2] === 'espera' && req.method === 'GET') return this.poll(url, req, res);
     if (parts[2] === 'ice' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(this.ice));
+      const reply = (list: IceServer[]) => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(list));
+      };
+      if (!this.iceProvider) return reply(this.ice);
+      void this.iceProvider().then(reply, () => reply(this.ice));
       return;
     }
     if (parts[2] === 'enviar' && req.method === 'POST') return this.receive(req, res);
@@ -319,6 +337,7 @@ export class PhoneServer {
   private poll(url: URL, req: IncomingMessage, res: ServerResponse): void {
     const id = url.searchParams.get('id') ?? '';
     const name = clean(url.searchParams.get('nome'), 40) || 'Celular';
+    const conn = (url.searchParams.get('c') ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
     if (!PHONE_ID.test(id)) {
       res.writeHead(400).end();
       return;
@@ -345,11 +364,19 @@ export class PhoneServer {
         res.writeHead(429).end();
         return;
       }
-      phone = { id, name, res: null, queue: [], waiter: null, seen: Date.now(), ping: this.gonePing(id) };
+      phone = { id, name, res: null, queue: [], waiter: null, seen: Date.now(), ping: this.gonePing(id), conn };
       this.phones.set(id, phone);
       this.emit({ t: 'entrou', id, nome: name });
       if (this.studioReady) phone.queue.push({ t: 'pronto' });
+    } else if (conn && phone.conn !== conn) {
+      // O celular fechou/caiu e abriu o link de novo antes de sair da lista: é uma entrada nova. Sem isto ele
+      // ficava em "Aguardando o Estúdio" para sempre (o Estúdio não sabia que precisava de uma conexão nova).
+      phone.name = name;
+      phone.queue.length = 0;
+      this.emit({ t: 'entrou', id, nome: name });
+      if (this.studioReady) phone.queue.push({ t: 'pronto' });
     }
+    phone.conn = conn || phone.conn;
     phone.seen = Date.now();
     // Só uma busca por vez: a anterior (se ficou pendurada) responde vazia.
     if (phone.waiter) this.answer(phone, []);
