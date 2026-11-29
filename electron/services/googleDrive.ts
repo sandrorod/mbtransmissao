@@ -26,6 +26,16 @@ interface Stored {
   auto?: boolean;
 }
 
+/** Chave e conta do Drive com os segredos abertos (só dentro do arquivo cifrado por senha). */
+export interface PortableDrive {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string | null;
+  email: string | null;
+  folderName: string;
+  auto: boolean;
+}
+
 export interface DriveDeps {
   file: string;
   vault: Vault;
@@ -89,6 +99,39 @@ export class GoogleDrive {
     if (!/^[\w-]{10,100}$/.test(secret)) throw new Error('Chave secreta do cliente inválida.');
     const s = await this.load();
     await this.save({ clientId: id, clientSecretEnc: this.deps.vault.encrypt(secret), refreshTokenEnc: null, email: null, folderName: s?.folderName ?? DEFAULT_FOLDER, folderId: null });
+    this.access = null;
+    return this.state();
+  }
+
+  /** Cópia com os segredos abertos, para levar a outro computador (arquivo com senha). null = nada cadastrado. */
+  async exportPortable(): Promise<PortableDrive | null> {
+    const s = await this.load();
+    if (!s?.clientId) return null;
+    try {
+      return { clientId: s.clientId, clientSecret: this.deps.vault.decrypt(s.clientSecretEnc), refreshToken: s.refreshTokenEnc ? this.deps.vault.decrypt(s.refreshTokenEnc) : null, email: s.email, folderName: s.folderName, auto: s.auto !== false };
+    } catch {
+      // Segredo de outro Keychain que não abre aqui.
+      return null;
+    }
+  }
+
+  /** Substitui a chave (e a conta, se vier) pelas do arquivo. Segredos voltam para o Keychain. */
+  async importPortable(raw: unknown): Promise<DriveState> {
+    const p = raw as Partial<PortableDrive> | null;
+    const id = typeof p?.clientId === 'string' ? p.clientId.trim() : '';
+    const secret = typeof p?.clientSecret === 'string' ? p.clientSecret.trim() : '';
+    if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id) || !/^[\w-]{10,100}$/.test(secret)) throw new Error('O arquivo não tem uma chave do Google Drive válida.');
+    const refresh = typeof p?.refreshToken === 'string' && p.refreshToken.length > 0 && p.refreshToken.length <= 2000 ? p.refreshToken : null;
+    const folderName = typeof p?.folderName === 'string' ? p.folderName.replace(/[\u0000-\u001f/\\]+/g, ' ').trim().slice(0, 100) || DEFAULT_FOLDER : DEFAULT_FOLDER;
+    await this.save({
+      clientId: id,
+      clientSecretEnc: this.deps.vault.encrypt(secret),
+      refreshTokenEnc: refresh ? this.deps.vault.encrypt(refresh) : null,
+      email: refresh && typeof p?.email === 'string' ? p.email.slice(0, 200) : null,
+      folderName,
+      folderId: null,
+      auto: p?.auto !== false,
+    });
     this.access = null;
     return this.state();
   }

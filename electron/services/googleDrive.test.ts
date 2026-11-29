@@ -85,4 +85,19 @@ describe('Google Drive', () => {
     await drive.setClient('1-a.apps.googleusercontent.com', 'GOCSPX-segredo123');
     await expect(drive.upload([{ path: '/x', name: 'a' }], () => undefined)).rejects.toThrow(/Configurações › Google Drive/);
   });
+
+  it('exporta a chave e a conta e importa em outro computador já conectado; arquivo ruim é recusado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gd-'));
+    const a = join(dir, 'a.json');
+    writeFileSync(a, JSON.stringify({ clientId: '1-a.apps.googleusercontent.com', clientSecretEnc: 'enc:GOCSPX-segredo123', refreshTokenEnc: 'enc:RT', email: 'x@y', folderName: 'Replays do Jogo', folderId: 'pasta9', auto: false }));
+    const origem = new GoogleDrive({ file: a, vault, fetch: fakeGoogle().fetchFn, openBrowser: () => undefined });
+    const copia = await origem.exportPortable();
+    expect(copia).toEqual({ clientId: '1-a.apps.googleusercontent.com', clientSecret: 'GOCSPX-segredo123', refreshToken: 'RT', email: 'x@y', folderName: 'Replays do Jogo', auto: false });
+
+    const destino = new GoogleDrive({ file: join(dir, 'b.json'), vault, fetch: fakeGoogle().fetchFn, openBrowser: () => undefined });
+    expect(await destino.exportPortable()).toBeNull();
+    const state = await destino.importPortable(JSON.parse(JSON.stringify(copia)));
+    expect(state).toMatchObject({ configured: true, connected: true, email: 'x@y', folderName: 'Replays do Jogo', auto: false });
+    await expect(destino.importPortable({ clientId: 'qualquer', clientSecret: 'x' })).rejects.toThrow(/chave do Google Drive válida/);
+  });
 });
