@@ -86,7 +86,8 @@ function WidgetPreview({ page, picking, onRegion, onPick, onScroll }: { page: We
             g.fillStyle = ((x + y) / s) % 2 ? '#3a3d42' : '#2a2d31';
             g.fillRect(x, y, s, s);
           }
-          g.drawImage(keyer.current?.process(latest, p.chroma) ?? latest, 0, 0);
+          const out = keyer.current?.process(latest, p.chroma) ?? null;
+          if (out) g.drawImage(out, 0, 0);
         } else {
           g.drawImage(latest, 0, 0);
         }

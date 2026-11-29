@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Blend, Clapperboard, Expand, Shrink, CloudUpload, History, FilePlus2, Film, FolderOpen, LayoutTemplate, Upload, GripHorizontal, Maximize2, Minimize2, Radio, Save, Settings2, Square, Timer } from 'lucide-react';
+import { Blend, Clapperboard, Expand, Shrink, CloudUpload, History, FilePlus2, Film, FolderOpen, LayoutTemplate, Upload, GripHorizontal, Maximize2, Minimize2, Radio, Save, Settings2, Square, Timer, Info } from 'lucide-react';
 import { mixer } from './audio/engine';
 import { audioType, baseName, displayName, findDevice, kindOf, normalizeLabel, setDeviceAliases, videoType, type DeviceChanges, type SystemDevice } from './devices/identify';
-import { pageRegistry, pool, usePooledStream } from './devices/pool';
+import { mosaic, pageRegistry, pool, usePooledStream } from './devices/pool';
+import { isMosaic, MOSAIC_ID, MOSAIC_LABEL } from './devices/mosaic';
+import { displayOf, ScreenButton, ScreenOutputs, useDisplays, type ScreenContent } from './components/Screens';
 import { videoConstraints } from './devices/videoOptions';
 import { mediaPlayers, mediaRegistry } from './devices/mediaPlayers';
 import { MediaPanel } from './components/MediaPanel';
@@ -11,7 +13,8 @@ import type { MediaStyles } from './components/ProgramView';
 import { specKey } from './devices/mediaPool';
 import { useSystemDevices } from './devices/useSystemDevices';
 import { audioSpecOf, DevicesPanel, isMedia, isPage, isPhone, videoSpecOf, type DeviceEntry } from './components/DevicesPanel';
-import { ConfirmDialog, DriveDialog, NewSessionDialog, SessionsDialog, HiddenDialog, LiveDialog, PhoneDialog, StopLiveDialog } from './components/Dialogs';
+import { ConfirmDialog, DriveDialog, AboutDialog, NewSessionDialog, SessionsDialog, HiddenDialog, LiveDialog, PhoneDialog, StopLiveDialog } from './components/Dialogs';
+import { versionLabel } from './version';
 import { WidgetDialog, WidgetsPanel } from './components/Widgets';
 import { MissingDevicesDialog, PermissionBar, Toasts, type Toast } from './components/Notices';
 import { MixerPanel } from './components/MixerPanel';
@@ -99,6 +102,7 @@ type Dialog =
   | { t: 'session-new' }
   | { t: 'sessions' }
   | { t: 'media-look'; ids: string[] }
+  | { t: 'about' }
   | null;
 
 export default function App({ account, onLogout }: { account: AccountView; onLogout: () => void }) {
@@ -209,7 +213,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
 
   const onDevicesChanged = useCallback((changes: DeviceChanges) => {
     for (const device of changes.removed) {
-      if (isPage(device.deviceId) || isMedia(device.deviceId)) continue;
+      if (isPage(device.deviceId) || isMedia(device.deviceId) || isMosaic(device.deviceId)) continue;
       // Celular desligado sai de tudo (cenas, programa, mixer, prévia): nada de "sem sinal" esperando por ele.
       if (isPhone(device.deviceId)) {
         setProject((p) => (p ? removeDeviceSources(p, device.deviceId, '') : p));
@@ -233,7 +237,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
       });
     }
     for (const device of changes.added) {
-      if (isPage(device.deviceId) || isMedia(device.deviceId)) continue;
+      if (isPage(device.deviceId) || isMedia(device.deviceId) || isMosaic(device.deviceId)) continue;
       if (device.kind === 'audiooutput') {
         notify({ tone: 'ok', icon: 'plug', title: `Nova saída de áudio: ${displayName(device.label)}` });
         continue;
@@ -247,7 +251,11 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
   // Celulares e páginas entram na lista junto com os aparelhos do Mac.
   const pageDevices: SystemDevice[] = (project?.pages ?? []).map((p) => ({ deviceId: `pagina:${p.id}`, groupId: p.id, label: p.name, kind: 'videoinput' }));
   const mediaDevices: SystemDevice[] = (project?.media ?? []).map((m) => ({ deviceId: `midia:${m.id}`, groupId: m.id, label: m.name, kind: 'videoinput' }));
-  const extra = [...phones.devices(), ...pageDevices, ...mediaDevices];
+  // Mosaico: aparece na lista quando há dispositivo marcado (ou se alguma fonte do projeto usa).
+  const mosaicDevices: SystemDevice[] = prefs.mosaicDevices.length > 0 || (project?.sources ?? []).some((s) => isMosaic(s.device.deviceId))
+    ? [{ deviceId: MOSAIC_ID, groupId: 'mosaico', label: MOSAIC_LABEL, kind: 'videoinput' }]
+    : [];
+  const extra = [...phones.devices(), ...pageDevices, ...mediaDevices, ...mosaicDevices];
   const { devices, ready, refresh, failures: deviceFailures } = useSystemDevices(onDevicesChanged, extra);
   // O macOS não entrega a lista de aparelhos (permissão "presa" de outra versão do app, por exemplo): oferece o
   // conserto em um clique, pensado para quem não conhece o Terminal. Aparece uma vez por abertura.
@@ -393,7 +401,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
         const s = p.stats;
         if (!s || p.state !== 'ao-vivo') continue;
         const sent = s.sent ? ` · celular manda ${s.sent.width}x${s.sent.height} ${s.sent.fps} q/s ${s.sent.kbps} kbps (rede aguenta ${s.sent.targetKbps}) limite ${s.sent.limit}${s.sent.battery !== null ? ` · bateria ${s.sent.battery}%${s.sent.charging ? ' carregando' : ''}` : ''}` : '';
-        window.studio.liveLog(`celular ${p.name}: chegando ${s.width}x${s.height} ${s.fps} quadros/s · ${s.kbps} kbps ${s.codec} · perda ${s.lost}% · congelamentos ${s.freezes}${sent}`);
+        window.studio.liveLog(`celular ${p.name}: chegando ${s.width}x${s.height} ${s.fps} quadros/s · ${s.kbps} kbps ${s.codec} · perda ${s.lost}% · congelamentos ${s.freezes}${s.path ? ` · caminho ${s.path}${s.rttMs !== null ? ` ${s.rttMs} ms` : ''}` : ''} · reserva ${s.bufferMs} ms${sent}`);
       }
     }, 10_000);
     return () => clearInterval(timer);
@@ -433,7 +441,14 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
   cutReplayRef.current = cutReplay;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'r') return;
+      // Só a tecla R, sem ⌘/Ctrl/Option/Shift. Escrevendo num campo (chat, nomes, endereços) não corta replay.
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'r') return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) {
+        // Exceção: botões de liga/desliga e barras de volume não recebem texto.
+        const type = (el as HTMLInputElement).type;
+        if (el.tagName !== 'INPUT' || !['checkbox', 'range', 'radio', 'button'].includes(type)) return;
+      }
       e.preventDefault();
       if (!e.repeat) void cutReplayRef.current();
     };
@@ -468,7 +483,12 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
       .filter((s) => s.kind === deviceKind && !isVirtualDevice(s.device.deviceId) && !findDevice(s.device, devices, kind) && !hidden.has(normalizeLabel(s.device.label)))
       .filter((s, i, list) => list.findIndex((x) => normalizeLabel(x.device.label) === normalizeLabel(s.device.label)) === i)
       .map((s) => ({ device: { deviceId: s.device.deviceId, label: s.device.label, groupId: '', kind }, present: false }));
-    return [...present, ...remembered];
+    const all = [...present, ...remembered];
+    if (kind !== 'videoinput' || prefs.deviceOrder.length === 0) return all;
+    // Ordem escolhida arrastando as miniaturas; quem não está na lista (novo) fica no fim, na ordem do sistema.
+    const rank = new Map(prefs.deviceOrder.map((k, i) => [k, i]));
+    const at = (e: DeviceEntry) => rank.get(normalizeLabel(e.device.label)) ?? Number.MAX_SAFE_INTEGER;
+    return all.map((e, i) => ({ e, i })).sort((a, b) => at(a.e) - at(b.e) || a.i - b.i).map(({ e }) => e);
   };
 
   const sourceOfDevice = (device: SystemDevice) => (project ? findSource(project, device.kind === 'videoinput' ? 'video' : 'audio', refOf(device), devices) : undefined);
@@ -504,6 +524,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
    * placa de captura/câmera (mesmo grupo do sistema). Sem isso, a miniatura mostra o botão de som desativado.
    */
   const audioOfVideo = (d: SystemDevice): { deviceId: string; label: string } | null => {
+    if (isMosaic(d.deviceId)) return null;
     if (isPage(d.deviceId) || isMedia(d.deviceId)) return { deviceId: d.deviceId, label: d.label };
     if (d.deviceId.startsWith('celular:')) return devices.find((x) => x.deviceId === phoneDeviceId(phoneIdOf(d.deviceId), 'audio')) ?? null;
     const audios = devices.filter((x) => x.kind === 'audioinput' && x.deviceId !== 'default' && !x.deviceId.startsWith('celular:'));
@@ -513,7 +534,56 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     const name = normalizeLabel(baseName(d.label)).replace(/\b(video|camera|câmera|webcam)\b/g, '').trim();
     return name.length >= 3 ? audios.find((x) => normalizeLabel(baseName(x.label)).replace(/\b(audio|áudio|microphone|microfone|mic)\b/g, '').trim() === name) ?? null : null;
   };
-  const canReplay = (d: SystemDevice) => d.kind === 'videoinput' && !isPage(d.deviceId) && !isMedia(d.deviceId) && videoType(d.label) !== 'Câmera virtual';
+  const canReplay = (d: SystemDevice) => d.kind === 'videoinput' && !isPage(d.deviceId) && !isMedia(d.deviceId) && !isMosaic(d.deviceId) && videoType(d.label) !== 'Câmera virtual';
+  // Mosaico: membros na ordem das miniaturas, com a mesma captura delas (mesma configuração da fonte).
+  const mosaicSet = new Set(prefs.mosaicDevices);
+  const tileSpec = (d: SystemDevice) => {
+    const source = sourceOfDevice(d);
+    return source ? videoSpecOf(source) : { kind: 'video' as const, deviceId: d.deviceId, label: d.label, constraints: videoConstraints(DEFAULT_VIDEO) };
+  };
+  const mosaicMembers = entries('videoinput', 'video')
+    .filter((e) => e.present && !isMosaic(e.device.deviceId) && mosaicSet.has(normalizeLabel(e.device.label)))
+    .map((e) => ({ spec: tileSpec(e.device), name: displayName(e.device.label) || 'Câmera', settings: sourceOfDevice(e.device)?.video }));
+  const mosaicKey = JSON.stringify(mosaicMembers);
+  useEffect(() => {
+    mosaic.setMembers(mosaicMembers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mosaicKey]);
+
+  // Telas extras: o que cada monitor ligado mostra.
+  const displays = useDisplays();
+  const changeScreens = (change: (list: Preferences['screens']) => Preferences['screens']) => setPrefs((current) => {
+    const screens = change(current.screens);
+    if (JSON.stringify(screens) === JSON.stringify(current.screens)) return current;
+    const next = { ...current, screens };
+    void api().savePreferences(next);
+    return next;
+  });
+  const setScreen = (display: { id: string; name: string }, target: string | null) => changeScreens((list) => {
+    const rest = list.filter((s) => s.display !== display.id && !(s.name === display.name && !displays.some((d) => d.id === s.display)));
+    return target ? [...rest, { display: display.id, name: display.name, target }] : rest;
+  });
+  const targetDevice = (target: string) => {
+    if (!target.startsWith('dispositivo:')) return null;
+    const key = target.slice('dispositivo:'.length);
+    return devices.find((d) => d.kind === 'videoinput' && normalizeLabel(d.label) === key) ?? null;
+  };
+  const targetName = (target: string) => (target === 'programa' ? 'Programa' : displayName(targetDevice(target)?.label ?? target.slice('dispositivo:'.length)));
+  const screenOutputs = prefs.screens.flatMap((assignment) => {
+    const display = displayOf(assignment, displays);
+    if (!display) return [];
+    let content: ScreenContent;
+    if (assignment.target === 'programa') content = { kind: 'programa' };
+    else {
+      const device = targetDevice(assignment.target);
+      content = { kind: 'dispositivo', name: targetName(assignment.target), spec: device ? tileSpec(device) : null, settings: device ? sourceOfDevice(device)?.video : undefined };
+    }
+    return [{ display, target: assignment.target, content }];
+  });
+  const screenButton = (target: string, label: string, className?: string) => (
+    <ScreenButton target={target} label={label} displays={displays} screens={prefs.screens} onChange={setScreen} nameOf={targetName} className={className} />
+  );
+
   const replayCameras: ReplayCamera[] = devices
     .filter((d) => canReplay(d) && !hidden.has(normalizeLabel(d.label)) && !replayOff.has(normalizeLabel(d.label)))
     .map((d) => {
@@ -592,6 +662,8 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     .sort()
     .join('|');
   const programBefore = useRef<{ scene: string | null; key: string } | null>(null);
+  /** Master entrou sozinho porque a câmera no ar travou: quem estava no ar e deve voltar quando a imagem dele firmar. */
+  const autoCover = useRef<{ scene: string; master: string; back: Source['device'][] } | null>(null);
   useEffect(() => {
     const before = programBefore.current;
     const sceneId = activeScene?.id ?? null;
@@ -602,11 +674,42 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     if (before.key.split('|').includes(prefs.masterDevice ?? '')) return;
     if (isPhone(masterDevice.deviceId) && phones.isStalled(masterDevice.deviceId)) return;
     const master = refOf(masterDevice);
+    // Guarda quem caiu: quando a imagem dele voltar firme, ele volta sozinho para o Programa.
+    autoCover.current = { scene: sceneId, master: master.deviceId, back: programCams.filter((x) => x.device.deviceId !== master.deviceId).map((x) => x.device) };
     setProject((p) => (p ? putOnProgram(p, sceneId, [master], devicesRef.current, (r) => r.deviceId !== master.deviceId && isOverlayRef(r)) : p));
     window.studio.liveLog(`master assumiu o Programa: ${displayName(masterDevice.label)}`);
     notify({ tone: 'warn', icon: 'alert', title: `${displayName(masterDevice.label)} assumiu o Programa`, text: 'O Programa ficou sem câmera; o dispositivo master entrou no lugar.' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [healthyKey, activeScene?.id, masterDevice?.deviceId]);
+
+  // A câmera que travou voltou com imagem firme (3 s): volta para o Programa no lugar do master, se o operador
+  // não mexeu no Programa nesse meio-tempo.
+  const cover = autoCover.current;
+  const backReady = Boolean(
+    cover && cover.scene === activeScene?.id && cover.back.length > 0 &&
+    cover.back.every((d) => findDevice(d, devices, 'videoinput') && !(isPhone(d.deviceId) && phones.isStalled(d.deviceId))),
+  );
+  useEffect(() => {
+    if (!backReady) return;
+    const timer = setTimeout(() => {
+      const c = autoCover.current;
+      const sceneId = activeScene?.id;
+      if (!c || !sceneId || c.scene !== sceneId) return;
+      // O operador trocou a câmera: decisão dele, não volta nada.
+      if (programCams.length !== 1 || programCams[0].device.deviceId !== c.master) {
+        autoCover.current = null;
+        return;
+      }
+      if (!c.back.every((d) => !(isPhone(d.deviceId) && phones.isStalled(d.deviceId)))) return;
+      autoCover.current = null;
+      setProject((p) => (p ? putOnProgram(p, sceneId, c.back, devicesRef.current, (r) => !c.back.some((b) => b.deviceId === r.deviceId) && isOverlayRef(r)) : p));
+      const name = c.back.map((d) => displayName(d.label)).join(', ');
+      window.studio.liveLog(`câmera voltou ao Programa depois de travar: ${name}`);
+      notify({ tone: 'ok', icon: 'ok', title: `${name} voltou ao Programa`, text: 'A imagem firmou de novo e substituiu o master.' });
+    }, 3000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backReady, activeScene?.id]);
 
   const statusOf = (source: Source): SourceStatus => {
     if (!findDevice(source.device, devices, kindOf(source.kind))) return 'desconectado';
@@ -1039,11 +1142,13 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
           label: 'Replay',
           icon: <Clapperboard size={14} />,
           submenu: [
-            { label: `Tempo do replay (${prefs.replaySeconds} s)…`, icon: <Timer size={14} />, hint: REPLAY_SHORTCUT.split(' ')[0], run: () => setDialog({ t: 'replay-settings', section: 'tempo' }) },
+            { label: `Tempo do replay (${prefs.replaySeconds} s)…`, icon: <Timer size={14} />, hint: 'R', run: () => setDialog({ t: 'replay-settings', section: 'tempo' }) },
             { label: 'Transição…', icon: <Blend size={14} />, run: () => setDialog({ t: 'replay-settings', section: 'transicao' }) },
             { label: 'Vinhetas (entrada e saída)…', icon: <Film size={14} />, run: () => setDialog({ t: 'replay-settings', section: 'abertura' }) },
           ],
         },
+        'separator',
+        { label: 'Sobre o Estúdio ao Vivo…', icon: <Info size={14} />, hint: versionLabel(), run: () => setDialog({ t: 'about' }) },
       ],
     },
     {
@@ -1140,6 +1245,19 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
         onRemove={removeDevice}
         onFlip={(d) => phones.command(phoneIdOf(d.deviceId), 'trocar-camera')}
         roleOf={(d) => (normalizeLabel(d.label) === prefs.masterDevice ? 'master' : overlaySet.has(normalizeLabel(d.label)) ? 'overlay' : null)}
+        onReorder={(from, to, before) => {
+          const list = entries('videoinput', 'video').map((e) => e.device);
+          const fromDevice = list.find((d) => d.deviceId === from);
+          if (!fromDevice) return;
+          const rest = list.filter((d) => d.deviceId !== from);
+          let at = rest.findIndex((d) => d.deviceId === to);
+          if (at < 0) return;
+          if (!before) at++;
+          const ordered = [...rest.slice(0, at), fromDevice, ...rest.slice(at)].map((d) => normalizeLabel(d.label));
+          // Mantém a posição de aparelhos desligados agora (que não aparecem na lista) no fim da ordem guardada.
+          const keep = prefs.deviceOrder.filter((k) => !ordered.includes(k));
+          updatePrefs({ ...prefs, deviceOrder: [...new Set([...ordered, ...keep])] });
+        }}
         tileScale={prefs.tileScale}
         onTileScale={(tileScale) => setPrefs((current) => {
           const next = { ...current, tileScale };
@@ -1172,6 +1290,12 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
         }}
         onReloadPage={(d) => void api().reloadPage(d.deviceId.slice(7))}
         onRename={renameDevice}
+        mosaicOf={(d) => (isMosaic(d.deviceId) ? null : mosaicSet.has(normalizeLabel(d.label)))}
+        onMosaic={(d, on) => {
+          const key = normalizeLabel(d.label);
+          updatePrefs({ ...prefs, mosaicDevices: on ? [...prefs.mosaicDevices.filter((k) => k !== key), key] : prefs.mosaicDevices.filter((k) => k !== key) });
+        }}
+        screenButton={(d) => screenButton(`dispositivo:${normalizeLabel(d.label)}`, displayName(d.label) || 'Câmera', 'tile-btn')}
       />
     ),
     widgets: (
@@ -1308,6 +1432,16 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
           setProject((p) => (p ? { ...p, sources: p.sources.map((s) => (s.id === id && (s.audio || isPage(s.device.deviceId) || isMedia(s.device.deviceId)) ? { ...s, audio: { ...(s.audio ?? DEFAULT_AUDIO), ...patch } } : s)) } : p));
         }}
         onSettings={(s) => setSettingsFor(s.id)}
+        onRemove={(s) => {
+          const name = displayName(s.name);
+          const id = s.device.deviceId;
+          // Widget/mídia: a imagem continua; só o som deixa de ter canal (e de ir para a live).
+          if (isPage(id)) setProject((p) => (p ? { ...p, pages: p.pages.map((x) => (`pagina:${x.id}` === id ? { ...x, audio: false } : x)) } : p));
+          else if (isMedia(id)) setProject((p) => (p ? { ...p, media: (p.media ?? []).map((x) => (`midia:${x.id}` === id ? { ...x, audio: false } : x)) } : p));
+          // Microfone/entrada: sai da cena ativa (a configuração da fonte fica guardada).
+          else setProject((p) => (p && p.activeSceneId ? { ...p, scenes: p.scenes.map((sc) => (sc.id === p.activeSceneId ? { ...sc, items: sc.items.filter((i) => i.sourceId !== s.id) } : sc)) } : p));
+          notify({ tone: 'ok', icon: 'ok', title: `${name} saiu do mixer`, text: isPage(id) || isMedia(id) ? 'A imagem continua; o som não vai mais para a live.' : 'Para voltar: Dispositivos › Entradas de áudio › Adicionar ao mixer.' });
+        }}
       />
     ),
     selecao: (
@@ -1387,11 +1521,13 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     onBorder={(id, border) => updateItem(id, { border })}
     onStopReplay={() => player.stop()}
       onExpand={expanded === 'programa' ? undefined : () => setExpanded('programa')}
+    screenButton={screenButton('programa', 'o Programa')}
   />
   );
 
   return (
     <div className="app">
+      <ScreenOutputs outputs={screenOutputs} compositor={compositor} onClosed={(display) => setScreen(display, null)} />
       <header className="header">
         <div className="brand"><Radio size={20} /><span className="brand-name">Estúdio ao Vivo</span></div>
         <AppMenu menus={menus} />
@@ -1632,6 +1768,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
       )}
       {dialog?.t === 'replay-settings' && <ReplaySettingsDialog section={dialog.section} seconds={prefs.replaySeconds} intro={prefs.replayIntro} outro={prefs.replayOutro} transition={prefs.replayTransition} onChange={(patch) => updatePrefs({ ...prefs, ...patch })} onClose={() => setDialog(null)} />}
       {dialog?.t === 'drive' && <DriveDialog onClose={() => setDialog(null)} />}
+      {dialog?.t === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
       {dialog?.t === 'session-new' && <NewSessionDialog project={project} onClose={() => setDialog(null)} onDone={(name) => {
         setProject((p) => (p ? { ...p, name } : p));
         void player.refresh();

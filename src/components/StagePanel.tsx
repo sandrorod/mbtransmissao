@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { GripVertical, MonitorUp } from 'lucide-react';
 import { SCENE_DRAG_TYPE } from './ScenesPanel';
 import { AreaExpand } from './Layout';
@@ -118,6 +118,8 @@ interface ProgramProps {
   onBorder: (sourceId: string, border: Border | null) => void;
   /** Abre o Programa numa janela grande (ausente = já está aberto nela). */
   onExpand?: () => void;
+  /** Ícone do monitor: mostrar o Programa em outras telas. */
+  screenButton?: ReactNode;
 }
 
 /** Programa (o que vai ao ar): fica sempre no centro, com o maior espaço da tela. */
@@ -151,6 +153,7 @@ export function ProgramPanel(props: ProgramProps) {
         )}
         {props.live && <span className="live-badge">AO VIVO</span>}
         {over && <span className="drop-hint">Solte para colocar esta cena no ar</span>}
+        {props.screenButton && <span className="stage-screen-btn">{props.screenButton}</span>}
         {props.onExpand && <AreaExpand name="Programa" onExpand={props.onExpand} className="area-expand-inline" />}
       </header>
       <div className={`screen screen-program ${props.live ? 'screen-live' : ''}`} data-testid="program">

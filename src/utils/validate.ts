@@ -1,4 +1,4 @@
-import { type ChromaKey, DEFAULT_PHONE_QUALITY, DEFAULT_TILE_SCALE, TILE_SCALE_MAX, TILE_SCALE_MIN, type PhoneQuality, ASPECTS, DEFAULT_REPLAY_SECONDS, DEFAULT_TRANSITION, INTRO_EXTENSIONS, TRANSITIONS, type ReplayIntro, type ReplayTransition, type ZoneSpans, REPLAY_MAX, REPLAY_MIN, type ClosedPanel, type PanelColumn, type SceneFolder, type ZoneId, DEFAULT_AUDIO, DEFAULT_CHROMA, DEFAULT_HUD, DEFAULT_LAYOUT, DEFAULT_OUTPUT, OLD_DEFAULT_BITRATE, PANEL_IDS, DEFAULT_VIDEO, EMPTY_PREFERENCES, ROLES, ROTATIONS, type AudioSettings, type DeviceRef, type Layout, type OutputSettings, type PanelId, type LayoutFile, type ProgramHud, type WindowState, type Preferences, type Project, type SceneItem, type Source, type Border, BORDER_STYLES, type Transform, type TurnServer, type WebPage, type MediaItem, type MediaLook, DEFAULT_MEDIA_EFFECTS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../types/studio';
+import { type ChromaKey, DEFAULT_PHONE_QUALITY, DEFAULT_TILE_SCALE, TILE_SCALE_MAX, TILE_SCALE_MIN, type PhoneQuality, ASPECTS, DEFAULT_REPLAY_SECONDS, DEFAULT_TRANSITION, INTRO_EXTENSIONS, TRANSITIONS, type ReplayIntro, type ReplayTransition, type ZoneSpans, REPLAY_MAX, REPLAY_MIN, type ClosedPanel, type PanelColumn, type SceneFolder, type ZoneId, DEFAULT_AUDIO, DEFAULT_CHROMA, DEFAULT_HUD, DEFAULT_LAYOUT, DEFAULT_OUTPUT, OLD_DEFAULT_BITRATE, PANEL_IDS, DEFAULT_VIDEO, EMPTY_PREFERENCES, ROLES, ROTATIONS, type AudioSettings, type DeviceRef, type Layout, type OutputSettings, type PanelId, type LayoutFile, type ProgramHud, type WindowState, type Preferences, type ScreenAssignment, type Project, type SceneItem, type Source, type Border, BORDER_STYLES, type Transform, type TurnServer, type WebPage, type MediaItem, type MediaLook, DEFAULT_MEDIA_EFFECTS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../types/studio';
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown, max = 300) => typeof v === 'string' && v.length <= max;
@@ -235,10 +235,20 @@ export function validatePreferences(value: unknown): Preferences {
       output: output(value.output),
       publicAddress: typeof value.publicAddress === 'string' && (value.publicAddress === '' || validPageUrl(value.publicAddress)) ? value.publicAddress : '',
       turn: turnServer(value.turn),
-      remoteMode: value.remoteMode === 'servidor' ? 'servidor' : 'cloudflare',
+      remoteMode: value.remoteMode === 'servidor' || value.remoteMode === 'fixo' ? value.remoteMode : 'cloudflare',
+      remoteOn: value.remoteOn === true,
       phoneQuality: phoneQuality(value.phoneQuality),
       masterDevice: text(value.masterDevice) && (value.masterDevice as string).trim() ? value.masterDevice as string : null,
       overlayDevices: Array.isArray(value.overlayDevices) ? value.overlayDevices.filter((h): h is string => text(h)).slice(0, 100) : [],
+      deviceOrder: Array.isArray(value.deviceOrder) ? [...new Set(value.deviceOrder.filter((h): h is string => text(h) && (h as string).trim() !== ''))].slice(0, 200) : [],
+      mosaicDevices: Array.isArray(value.mosaicDevices) ? [...new Set(value.mosaicDevices.filter((h): h is string => text(h) && (h as string).trim() !== ''))].slice(0, 64) : [],
+      screens: Array.isArray(value.screens)
+        ? value.screens
+          .filter((x): x is ScreenAssignment => Boolean(x) && typeof x === 'object' && text((x as ScreenAssignment).display) && typeof (x as ScreenAssignment).name === 'string' && text((x as ScreenAssignment).target) && ((x as ScreenAssignment).target === 'programa' || (x as ScreenAssignment).target.startsWith('dispositivo:')))
+          .map((x) => ({ display: x.display.slice(0, 64), name: x.name.slice(0, 120), target: x.target.slice(0, 200) }))
+          .filter((x, i, list) => list.findIndex((y) => y.display === x.display) === i)
+          .slice(0, 16)
+        : [],
       tileScale: num(value.tileScale, TILE_SCALE_MIN, TILE_SCALE_MAX) ? Math.round((value.tileScale as number) * 100) / 100 : DEFAULT_TILE_SCALE,
       names: names(value.names),
       layout: layout(value.layout),
@@ -257,7 +267,9 @@ export function validatePreferences(value: unknown): Preferences {
 export function phoneQuality(v: unknown): PhoneQuality {
   if (!isObject(v)) return { ...DEFAULT_PHONE_QUALITY };
   const priority = v.priority === 'nitidez' || v.priority === 'fluidez' || v.priority === 'equilibrio' ? v.priority : DEFAULT_PHONE_QUALITY.priority;
-  return { mbps: num(v.mbps, 2, 20) ? Math.round(v.mbps as number) : DEFAULT_PHONE_QUALITY.mbps, priority };
+  // 6 Mbps/equilíbrio era o padrão da primeira versão: quem não mexeu passa para o padrão novo.
+  const oldDefault = v.mbps === 6 && priority === 'equilibrio';
+  return { mbps: num(v.mbps, 2, 20) && !oldDefault ? Math.round(v.mbps as number) : DEFAULT_PHONE_QUALITY.mbps, priority };
 }
 
 /** Qualidade da transmissão: só valores que viram parâmetros seguros do FFmpeg. */

@@ -3,6 +3,7 @@ import { phones } from '../phone/phones';
 import type { WebPage } from '../types/studio';
 import { MediaPool, specKey, type PoolEntry, type StreamSpec } from './mediaPool';
 import { mediaRegistry, openMedia } from './mediaPlayers';
+import { isMosaic, Mosaic } from './mosaic';
 
 /** Páginas da web do projeto atual, para o pool saber o que abrir em "pagina:<id>". */
 export const pageRegistry = new Map<string, WebPage>();
@@ -18,6 +19,8 @@ async function openCapture(constraints: MediaStreamConstraints): Promise<MediaSt
     if (!phoneTrack) throw notFound('O celular não está conectado.');
     return new MediaStream([phoneTrack]);
   }
+  // Mosaico: grade com os dispositivos marcados (desenhada aqui mesmo).
+  if (isMosaic(deviceId)) return mosaic.open();
   // Foto ou vídeo do computador (com o som do vídeo, que vai para o mixer).
   if (deviceId.startsWith('midia:')) return openMedia(deviceId.slice(6));
   if (deviceId.startsWith('pagina:')) {
@@ -45,8 +48,11 @@ async function openCapture(constraints: MediaStreamConstraints): Promise<MediaSt
 
 /** O pool do app: toda captura passa por aqui, então um dispositivo nunca é aberto duas vezes à toa. */
 export const pool = new MediaPool(openCapture, {
-  managed: (spec) => (spec.deviceId.startsWith('pagina:') && pageRegistry.has(spec.deviceId.slice(7))) || (spec.deviceId.startsWith('midia:') && mediaRegistry.has(spec.deviceId.slice(6))),
+  managed: (spec) => isMosaic(spec.deviceId) || (spec.deviceId.startsWith('pagina:') && pageRegistry.has(spec.deviceId.slice(7))) || (spec.deviceId.startsWith('midia:') && mediaRegistry.has(spec.deviceId.slice(6))),
 });
+
+/** O Mosaico abre as câmeras dos membros pelo mesmo pool. */
+export const mosaic = new Mosaic(pool);
 
 export interface PooledStream {
   stream: MediaStream | null;

@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react';
+import { Fragment, useState, type DragEvent } from 'react';
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, Globe, GripVertical, LockKeyhole, LockKeyholeOpen, Mic, Pencil, Plus, Settings2, Smartphone, Trash2, Video, X } from 'lucide-react';
 import { displayName } from '../devices/identify';
 import type { Scene, SceneFolder, SceneItem, Source } from '../types/studio';
@@ -76,6 +76,8 @@ export function ScenesPanel(props: Props) {
   const [folderName, setFolderName] = useState('');
   const [sceneDrag, setSceneDrag] = useState<string | null>(null);
   const [sceneDrop, setSceneDrop] = useState<{ id: string; after: boolean } | null>(null);
+  /** Fontes da cena ativa abertas logo abaixo dela; clicar de novo na cena ativa esconde/mostra. */
+  const [sourcesOpen, setSourcesOpen] = useState(true);
   /** Cena sobre a qual uma miniatura de dispositivo está sendo arrastada. */
   const [deviceOver, setDeviceOver] = useState<string | null>(null);
   const deviceDropHandlers = (sceneId: string) => ({
@@ -196,55 +198,7 @@ export function ScenesPanel(props: Props) {
     );
   };
 
-  return (
-    <section className="panel" aria-label="Cenas">
-      <header className="panel-head">
-        <h2 className="panel-title">Cenas</h2>
-        <button type="button" className="icon-btn" onClick={props.onAdd} aria-label="Nova cena" title="Nova cena"><Plus size={15} /></button>
-      </header>
-      <ul className="scene-list">
-        {scenes.map((scene) => (
-          <li
-            key={scene.id}
-            className={`scene ${scene.id === activeId ? 'scene-active' : ''} ${deviceOver === scene.id ? 'scene-device-over' : ''} ${sceneDrag === scene.id ? 'source-dragging' : ''} ${sceneDrop?.id === scene.id ? (sceneDrop.after ? 'drop-after' : 'drop-before') : ''}`}
-            draggable={editing !== scene.id}
-            onDragStart={(e) => {
-              setSceneDrag(scene.id);
-              e.dataTransfer.effectAllowed = 'move';
-              e.dataTransfer.setData(SCENE_DRAG_TYPE, scene.id);
-            }}
-            onDragEnd={() => { setSceneDrag(null); setSceneDrop(null); }}
-            {...deviceDropHandlers(scene.id)}
-            onDragOver={(e) => {
-              if (deviceOverScene(e, scene.id)) return;
-              if (!sceneDrag) return;
-              e.preventDefault();
-              const r = e.currentTarget.getBoundingClientRect();
-              setSceneDrop({ id: scene.id, after: e.clientY > r.top + r.height / 2 });
-            }}
-            onDrop={(e) => { if (dropDevice(e, scene.id)) return; e.preventDefault(); dropScene(scene.id); }}
-          >
-            {editing !== scene.id && <GripVertical size={13} className="grip scene-grip" />}
-            {editing === scene.id ? (
-              <form className="scene-edit" onSubmit={(e) => { e.preventDefault(); if (name.trim()) props.onRename(scene.id, name.trim()); setEditing(null); }}>
-                <input className="field" value={name} autoFocus onChange={(e) => setName(e.target.value)} aria-label="Nome da cena" />
-                <button type="submit" className="icon-btn" aria-label="Salvar nome"><Check size={14} /></button>
-                <button type="button" className="icon-btn" aria-label="Cancelar" onClick={() => setEditing(null)}><X size={14} /></button>
-              </form>
-            ) : (
-              <>
-                <button type="button" className="scene-button" onClick={() => props.onActivate(scene.id)}>
-                  <span>{scene.name}</span>
-                  <small>{scene.items.length} {scene.items.length === 1 ? 'fonte' : 'fontes'}</small>
-                </button>
-                <button type="button" className="icon-btn" aria-label={`Renomear ${scene.name}`} title="Renomear" onClick={() => { setEditing(scene.id); setName(scene.name); }}><Pencil size={13} /></button>
-                <button type="button" className="icon-btn" aria-label={`Excluir ${scene.name}`} title="Excluir cena" disabled={scenes.length <= 1} onClick={() => props.onDelete(scene.id)}><Trash2 size={13} /></button>
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
-      {active && (
+  const renderSources = () => active && (
         <div
           className={`scene-sources ${deviceOver === active.id ? 'scene-sources-device-over' : ''}`}
           {...deviceDropHandlers(active.id)}
@@ -325,7 +279,73 @@ export function ScenesPanel(props: Props) {
             })}
           </ul>
         </div>
-      )}
+  );
+
+  return (
+    <section className="panel" aria-label="Cenas">
+      <header className="panel-head">
+        <h2 className="panel-title">Cenas</h2>
+        <button type="button" className="icon-btn" onClick={props.onAdd} aria-label="Nova cena" title="Nova cena"><Plus size={15} /></button>
+      </header>
+      <ul className="scene-list">
+        {scenes.map((scene) => (
+          <Fragment key={scene.id}>
+          <li
+            className={`scene ${scene.id === activeId ? 'scene-active' : ''} ${deviceOver === scene.id ? 'scene-device-over' : ''} ${sceneDrag === scene.id ? 'source-dragging' : ''} ${sceneDrop?.id === scene.id ? (sceneDrop.after ? 'drop-after' : 'drop-before') : ''}`}
+            draggable={editing !== scene.id}
+            onDragStart={(e) => {
+              setSceneDrag(scene.id);
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData(SCENE_DRAG_TYPE, scene.id);
+            }}
+            onDragEnd={() => { setSceneDrag(null); setSceneDrop(null); }}
+            {...deviceDropHandlers(scene.id)}
+            onDragOver={(e) => {
+              if (deviceOverScene(e, scene.id)) return;
+              if (!sceneDrag) return;
+              e.preventDefault();
+              const r = e.currentTarget.getBoundingClientRect();
+              setSceneDrop({ id: scene.id, after: e.clientY > r.top + r.height / 2 });
+            }}
+            onDrop={(e) => { if (dropDevice(e, scene.id)) return; e.preventDefault(); dropScene(scene.id); }}
+          >
+            {editing !== scene.id && <GripVertical size={13} className="grip scene-grip" />}
+            {editing === scene.id ? (
+              <form className="scene-edit" onSubmit={(e) => { e.preventDefault(); if (name.trim()) props.onRename(scene.id, name.trim()); setEditing(null); }}>
+                <input className="field" value={name} autoFocus onChange={(e) => setName(e.target.value)} aria-label="Nome da cena" />
+                <button type="submit" className="icon-btn" aria-label="Salvar nome"><Check size={14} /></button>
+                <button type="button" className="icon-btn" aria-label="Cancelar" onClick={() => setEditing(null)}><X size={14} /></button>
+              </form>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="scene-button"
+                  aria-expanded={scene.id === activeId && sourcesOpen}
+                  title={scene.id === activeId ? (sourcesOpen ? 'Esconder as fontes da cena' : 'Mostrar as fontes da cena') : 'Escolher a cena e ver as fontes dela'}
+                  onClick={() => {
+                    // Na cena já escolhida, o clique esconde/mostra as fontes; em outra, escolhe e abre
+                    if (scene.id === activeId) setSourcesOpen((o) => !o);
+                    else {
+                      props.onActivate(scene.id);
+                      setSourcesOpen(true);
+                    }
+                  }}
+                >
+                  <span className="scene-chevron">{scene.id === activeId && sourcesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
+                  <span>{scene.name}</span>
+                  <small>{scene.items.length} {scene.items.length === 1 ? 'fonte' : 'fontes'}</small>
+                </button>
+                <button type="button" className="icon-btn" aria-label={`Renomear ${scene.name}`} title="Renomear" onClick={() => { setEditing(scene.id); setName(scene.name); }}><Pencil size={13} /></button>
+                <button type="button" className="icon-btn" aria-label={`Excluir ${scene.name}`} title="Excluir cena" disabled={scenes.length <= 1} onClick={() => props.onDelete(scene.id)}><Trash2 size={13} /></button>
+              </>
+            )}
+          </li>
+          {/* Fontes da cena ativa logo abaixo dela (clicar na cena esconde/mostra) */}
+          {scene.id === activeId && sourcesOpen && <li className="scene-sources-row">{renderSources()}</li>}
+          </Fragment>
+        ))}
+      </ul>
     </section>
   );
 }

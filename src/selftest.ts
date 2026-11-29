@@ -377,6 +377,22 @@ export async function runE2E(): Promise<void> {
       registro: (await api.readLiveLog()).split('\n').filter((l) => l.includes('tela:') || l.includes('estado:')).map((l) => l.slice(25, 170)),
     };
 
+    // 4a. Troca de antena (reinício de ICE): mesma conexão, o celular não sai da lista e a imagem continua.
+    if (phoneDevice) {
+      const stream = (phones as unknown as { peers: Map<string, { stream: MediaStream | null }> }).peers.values().next().value?.stream ?? null;
+      const pedido = await window.studioTest.phoneEval('window.estudioReiniciar()');
+      await wait(5000);
+      const depois = (phones as unknown as { peers: Map<string, { stream: MediaStream | null; pc: RTCPeerConnection | null }> }).peers.values().next().value;
+      const s2 = depois?.stream ?? null;
+      report.reinicioIce = {
+        pedido,
+        mesmaImagem: Boolean(stream && s2 === stream),
+        conexao: depois?.pc?.connectionState ?? null,
+        naLista: phones.devices().some((d) => d.deviceId === phoneDevice.deviceId),
+        quadros: s2 ? await countFrames(s2, 1500) : null,
+      };
+    }
+
     // 4b. Imagem do celular para de chegar (câmera parada): conta como parada em ~2 s, para o master assumir.
     if (phoneDevice) {
       const antes = phones.isStalled(phoneDevice.deviceId);

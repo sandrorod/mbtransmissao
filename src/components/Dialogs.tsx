@@ -2,9 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import QRCode from 'qrcode';
 import { CloudUpload, Copy, Download, Globe, KeyRound, Upload, LogOut, Pencil, Plus, Radio, RefreshCw, Smartphone, Trash2, MonitorPlay } from 'lucide-react';
 import { phones } from '../phone/phones';
-import { OUTPUT_PRESETS, PLATFORMS, type Destination, type DestinationInput, type OutputSettings, type PhoneLink, type Platform, type PhoneQuality, type TurnServer, type DriveState, type ReplayGalleryLink, type Project, type SessionSummary, type YoutubeBroadcast, type YoutubeState, youtubeDestinationId } from '../types/studio';
+import { OUTPUT_PRESETS, PLATFORMS, type Destination, type DestinationInput, type OutputSettings, type PhoneLink, type PhoneConfigImport, type Platform, type PhoneQuality, type TurnServer, type DriveState, type ReplayGalleryLink, type Project, type SessionSummary, type YoutubeBroadcast, type YoutubeState, youtubeDestinationId } from '../types/studio';
 import { turnServer, validPageUrl } from '../utils/validate';
 import { Modal } from './common';
+import { APP_INFO } from '../version';
 
 export function ConfirmDialog({ title, message, confirm, onConfirm, onClose }: { title: string; message: string; confirm: string; onConfirm: () => void; onClose: () => void }) {
   return (
@@ -58,6 +59,41 @@ export function PhoneDialog({ publicAddress, onPublicAddress, turn, onTurn, qual
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [secret, setSecret] = useState('');
   const [relayMsg, setRelayMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fixedUrl, setFixedUrl] = useState('');
+  const [fixedToken, setFixedToken] = useState('');
+  const [fixedMsg, setFixedMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /** Confirmação do “Renovar link” e o aviso depois de renovar. */
+  const [renewAsk, setRenewAsk] = useState(false);
+  const [renewMsg, setRenewMsg] = useState<string | null>(null);
+  const renewLink = () => {
+    setRenewAsk(false);
+    void window.studio.newPhoneLink().then((l) => { setLink(l); setRenewMsg('Link renovado: o anterior não funciona mais. Envie o link ou QR Code novo aos celulares.'); }, (e: unknown) => setRenewMsg(ipcError(e)));
+  };
+  useEffect(() => { if (link?.fixedTunnel && !fixedUrl) setFixedUrl(link.fixedTunnel.url); }, [link?.fixedTunnel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveFixed = (remove: boolean) => {
+    setFixedMsg(null);
+    window.studio.setPhoneFixedTunnel(remove ? null : fixedUrl, remove ? null : fixedToken || null).then((l) => {
+      setLink(l);
+      setFixedToken('');
+      if (remove) setFixedUrl('');
+      setFixedMsg({ ok: true, text: remove ? 'Túnel fixo removido.' : 'Túnel fixo salvo. Escolha “Túnel fixo” acima e ligue “Celular em outra rede”.' });
+    }, (e: unknown) => setFixedMsg({ ok: false, text: ipcError(e) }));
+  };
+  const [cfKey, setCfKey] = useState('');
+  const [cfToken, setCfToken] = useState('');
+  const [cfMsg, setCfMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cfBusy, setCfBusy] = useState(false);
+  const saveCloudflare = (remove: boolean) => {
+    setCfMsg(null);
+    setCfBusy(true);
+    window.studio.setTurnCloudflare(remove ? null : cfKey, remove ? null : cfToken).then((l) => {
+      setLink(l);
+      setCfKey('');
+      setCfToken('');
+      setCfMsg({ ok: true, text: remove ? 'TURN da Cloudflare removido.' : 'Chave testada e salva: celulares no 4G/5G já usam.' });
+      phones.refreshIce();
+    }, (e: unknown) => setCfMsg({ ok: false, text: ipcError(e) })).finally(() => setCfBusy(false));
+  };
   useEffect(() => window.studio.onPhoneRemote(setLink), []);
   useSyncExternalStore(phones.subscribe, phones.getVersion);
   const connected = phones.list();
@@ -107,17 +143,18 @@ export function PhoneDialog({ publicAddress, onPublicAddress, turn, onTurn, qual
           <label className="option-field">
             <span className="option-label">Link para outra rede por</span>
             <select className="option-select" value={mode} onChange={(e) => {
-              const next = e.target.value as 'cloudflare' | 'servidor';
+              const next = e.target.value as 'cloudflare' | 'servidor' | 'fixo';
               setRemoteError(null);
               // Trocar o modo com o link ligado já religa pelo outro caminho.
               window.studio.setPhoneRemote(remoteOn, next).then(setLink, (err: unknown) => setRemoteError(ipcError(err)));
             }}>
+              <option value="fixo" disabled={!link?.fixedTunnel}>Túnel fixo da Cloudflare{link?.fixedTunnel ? ` · ${link.fixedTunnel.url.replace(/^https:\/\//, '')} (link fixo, mais rápido)` : ' — configure abaixo'}</option>
               <option value="cloudflare">Túnel rápido da Cloudflare (link muda a cada vez)</option>
               <option value="servidor" disabled={!link?.relayReady}>Meu servidor{publicAddress ? ` · ${publicAddress.replace(/^https?:\/\//, '')}` : ''}{link?.relayReady ? ' (link fixo)' : ' — configure abaixo'}</option>
             </select>
           </label>
           {(remote.state === 'erro' || remoteError) && <p className="device-error">{remoteError ?? remote.message}</p>}
-          {remote.state === 'ligado' && !turn && <p className="hint">No 4G, algumas operadoras bloqueiam o vídeo direto. Se o celular conectar mas ficar “Sem vídeo”, configure um servidor TURN em <b>Retransmissão do vídeo</b>, abaixo.</p>}
+          {remote.state === 'ligado' && !turn && !link?.turnCloudflare && <p className="hint">No 4G/5G, as operadoras quase sempre bloqueiam o vídeo direto. Configure o <b>TURN da Cloudflare</b> em <b>Celular no 4G/5G</b>, abaixo.</p>}
           <p className="modal-text">
             {link?.publicUrl
               ? 'Aponte a câmera do celular para o QR Code ou envie o link. Todo celular que entrar aparece em Dispositivos conectados.'
@@ -136,14 +173,25 @@ export function PhoneDialog({ publicAddress, onPublicAddress, turn, onTurn, qual
             <div className="link-row">
               <input className="field" readOnly value={url} onFocus={(e) => e.currentTarget.select()} aria-label="Link para o celular" />
               <button type="button" className="btn btn-small" onClick={() => { void window.studio.copyText(url); setCopied(true); setTimeout(() => setCopied(false), 1500); }}><Copy size={13} /> {copied ? 'Copiado' : 'Copiar'}</button>
+              <button type="button" className="btn btn-small" onClick={() => { setRenewMsg(null); setRenewAsk(true); }} title="Gera um link novo e o anterior para de funcionar"><RefreshCw size={13} /> Renovar link</button>
             </div>
           )}
+          {renewAsk && (
+            <div className="keys-form settings-form">
+              <p className="hint">Gerar um link novo? O link atual (e o QR Code impresso) <b>para de funcionar na hora</b>{connected.length > 0 ? <> e os <b>{connected.length} {connected.length === 1 ? 'celular conectado' : 'celulares conectados'}</b> por ele saem do Estúdio, precisando entrar pelo link novo</> : ''}.</p>
+              <div className="modal-actions">
+                <button type="button" className="btn" onClick={() => setRenewAsk(false)}>Cancelar</button>
+                <button type="button" className="btn btn-danger" onClick={renewLink}>Renovar link</button>
+              </div>
+            </div>
+          )}
+          {renewMsg && <p className="hint keys-ok">{renewMsg}</p>}
           {remote.state === 'ligado' && mode === 'cloudflare' && <p className="hint">O link muda cada vez que o endereço público é ligado. Ele só funciona com este código; desligue quando terminar.</p>}
-          {remote.state === 'ligado' && mode === 'servidor' && <p className="hint">Link fixo do seu domínio: pode deixar o QR Code impresso. Ele só funciona com este código (use “Gerar novo link” para trocar).</p>}
+          {remote.state === 'ligado' && mode === 'fixo' && <p className="hint">Link fixo pelo túnel da Cloudflare (São Paulo): pode deixar o QR Code impresso. Ele só funciona com este código (use “Renovar link” para trocar).</p>}
+          {remote.state === 'ligado' && mode === 'servidor' && <p className="hint">Link fixo do seu domínio: pode deixar o QR Code impresso. Ele só funciona com este código (use “Renovar link” para trocar).</p>}
           {!link?.publicUrl && (
             <p className="hint">Na primeira vez, o celular avisa que a conexão “não é particular” (o certificado é deste computador): toque em <b>Mostrar detalhes / Avançado</b> e depois em <b>visitar o site / Continuar</b>. Se o Mac perguntar sobre conexões de entrada, clique em <b>Permitir</b>.</p>
           )}
-          <button type="button" className="link-btn" onClick={() => void window.studio.newPhoneLink().then(setLink)} title="O link antigo deixa de aceitar celulares novos; os conectados continuam"><RefreshCw size={12} /> Gerar novo link</button>
 
           <h3 className="group-title">Celulares conectados <span>{connected.length}</span></h3>
           {connected.length === 0 ? <p className="empty-text">Nenhum ainda.</p> : (
@@ -159,8 +207,28 @@ export function PhoneDialog({ publicAddress, onPublicAddress, turn, onTurn, qual
             </ul>
           )}
 
+          <details className="defaults" open={remote.state === 'ligado' && !link?.turnCloudflare && !turn}>
+            <summary>Celular no 4G/5G (TURN da Cloudflare) {link?.turnCloudflare ? (link.turnCloudflare.ok ? '· ativo' : '· com erro') : ''}</summary>
+            <p className="hint">Fora do Wi‑Fi, a operadora bloqueia a conexão direta do celular com este computador. O TURN da Cloudflare (servidor em São Paulo) leva o vídeo nesses casos. Ele só é usado quando a conexão direta falha. Custa US$ 0,05 por GB: 3 celulares a 10 Mbps por 2 h ≈ 27 GB ≈ US$ 1,35.</p>
+            <p className="hint">No painel da Cloudflare: <b>Realtime</b> (ou <b>Calls</b>) › <b>TURN</b> › criar chave. Copie o <b>ID da chave</b> e o <b>API Token</b> (aparece uma vez só).</p>
+            {link?.turnCloudflare?.error && <p className="device-error">{link.turnCloudflare.error}</p>}
+            <label className="option-field">
+              <span className="option-label">ID da chave TURN (Turn Token ID)</span>
+              <input className="field" placeholder={link?.turnCloudflare ? 'guardado · preencha para trocar' : ''} value={cfKey} onChange={(e) => setCfKey(e.target.value.trim())} aria-label="ID da chave TURN" spellCheck={false} autoComplete="off" />
+            </label>
+            <label className="option-field">
+              <span className="option-label">Token da API</span>
+              <input className="field" type="password" placeholder={link?.turnCloudflare ? '••••••••••••' : ''} value={cfToken} onChange={(e) => setCfToken(e.target.value.trim())} aria-label="Token da API do TURN" autoComplete="off" />
+            </label>
+            <div className="link-row">
+              <button type="button" className="btn btn-small" disabled={cfBusy || !cfKey || !cfToken} onClick={() => saveCloudflare(false)}>{cfBusy ? 'Testando…' : 'Testar e salvar'}</button>
+              {link?.turnCloudflare && <button type="button" className="btn btn-small" disabled={cfBusy} onClick={() => saveCloudflare(true)}>Remover</button>}
+              {cfMsg && <span className={cfMsg.ok ? 'hint' : 'device-error'}>{cfMsg.text}</span>}
+            </div>
+          </details>
+
           <details className="defaults">
-            <summary>Retransmissão do vídeo (TURN) {turn ? '· configurada' : ''}</summary>
+            <summary>Outro servidor TURN (avançado) {turn ? '· configurado' : ''}</summary>
             <p className="hint">Para o vídeo passar por redes 4G que bloqueiam conexão direta. Crie uma conta grátis (ex.: Metered.ca ou Cloudflare Calls) e copie os dados do servidor TURN.</p>
             <label className="option-field">
               <span className="option-label">Endereços (separe por vírgula)</span>
@@ -193,6 +261,37 @@ export function PhoneDialog({ publicAddress, onPublicAddress, turn, onTurn, qual
               </select>
             </label>
             <p className="hint">Vale na hora para os celulares conectados. Em “Informações” (i) de cada celular aparece o que ele está mandando e se reduziu por calor/processador ou pela rede. Some celulares × taxa: com 3 celulares a 8 Mbps o Wi‑Fi precisa de ~24 Mbps livres (prefira 5 GHz e o Mac no cabo).</p>
+          </details>
+
+          <details className="defaults">
+            <summary>Túnel fixo da Cloudflare (domínio próprio, recomendado) {link?.fixedTunnel ? '· configurado' : ''}</summary>
+            <p className="hint">Link fixo no seu domínio passando pela Cloudflare de São Paulo: conecta uns 3× mais rápido que o servidor na VPS e não custa nada.</p>
+            <ol className="hint steps">
+              <li>Cloudflare › <b>Zero Trust</b> › <b>Networks › Tunnels</b> › <b>Create a tunnel</b> › Cloudflared. Nome: <code>estudio</code>.</li>
+              <li>Na tela de instalação, copie o comando com o token (o texto longo que começa com <code>eyJ</code>). Não precisa instalar nada no Mac: cole aqui embaixo.</li>
+              <li>Em <b>Public Hostname</b>: subdomínio <code>cam</code>, domínio <code>maisbasquete.com.br</code>; Service <b>HTTPS</b> · <code>127.0.0.1:{link?.port || 8443}</code>; em Additional settings › TLS, ligue <b>No TLS Verify</b>. Salve.</li>
+            </ol>
+            <label className="option-field">
+              <span className="option-label">Endereço público</span>
+              <input className="field" placeholder="https://cam.maisbasquete.com.br" value={fixedUrl} onChange={(e) => setFixedUrl(e.target.value.trim())} aria-label="Endereço do túnel fixo" spellCheck={false} />
+            </label>
+            <label className="option-field">
+              <span className="option-label">Token do túnel{link?.fixedTunnel ? ' · guardado em segredo (não aparece aqui, mas vai junto ao exportar); deixe vazio para manter' : ''}</span>
+              <input className="field" type="password" placeholder={link?.fixedTunnel ? '••••••••••••' : 'cole o comando ou só o token (eyJ…)'} value={fixedToken} onChange={(e) => setFixedToken(e.target.value)} aria-label="Token do túnel fixo" autoComplete="off" />
+            </label>
+            {link && link.port !== 8443 && link.port > 0 && <p className="device-error">Atenção: hoje o servidor dos celulares está na porta {link.port}. Use 127.0.0.1:{link.port} na rota do túnel.</p>}
+            <div className="link-row">
+              <button type="button" className="btn btn-small" disabled={!fixedUrl || (!fixedToken && !link?.fixedTunnel)} onClick={() => saveFixed(false)}>Salvar</button>
+              {link?.fixedTunnel && <button type="button" className="btn btn-small" onClick={() => saveFixed(true)}>Remover</button>}
+              {fixedMsg && <span className={fixedMsg.ok ? 'hint' : 'device-error'}>{fixedMsg.text}</span>}
+            </div>
+            <ConnectionBar onImported={(r) => {
+              setLink(r.link);
+              if (r.link.fixedTunnel) setFixedUrl(r.link.fixedTunnel.url);
+              if (r.publicAddress) { setAddress(r.publicAddress); onPublicAddress(r.publicAddress); }
+              if (r.turn) { setTurnDraft(r.turn); onTurn(r.turn); }
+              if (r.phoneQuality) onQuality(r.phoneQuality);
+            }} />
           </details>
 
           <details className="defaults">
@@ -411,6 +510,65 @@ function YoutubeChannels({ destinations, onDestinations }: { destinations: Desti
       ))}
       <button type="button" className="btn btn-small" onClick={() => void window.studio.youtubeAdd().then(setAccounts, (e) => setError(ipcError(e)))}><Plus size={13} /> Adicionar canal do YouTube</button>
       {error && <p className="device-error">{error}</p>}
+    </div>
+  );
+}
+
+/** Exportar/importar a conexão dos celulares (túnel fixo, servidor, TURN) para usar em outro computador. */
+function ConnectionBar({ onImported }: { onImported: (r: PhoneConfigImport) => void }) {
+  const [mode, setMode] = useState<null | 'exportar' | { file: string }>(null);
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const close = () => { setMode(null); setPassword(''); setConfirm(''); };
+  const fail = (e: unknown) => setMessage({ ok: false, text: ipcError(e) });
+  const submit = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      if (mode === 'exportar') {
+        const r = await window.studio.phoneConfigExport(password);
+        if (r) {
+          setMessage({ ok: true, text: `Exportado (${r.items.join(', ')}): ${r.path}` });
+          close();
+        }
+      } else if (mode) {
+        const r = await window.studio.phoneConfigImport(password);
+        setMessage({ ok: true, text: `Importado: ${r.items.join(', ')}. Escolha o modo acima e ligue “Celular em outra rede”.` });
+        close();
+        onImported(r);
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exporting = mode === 'exportar';
+  const ready = password.length >= 6 && (!exporting || password === confirm);
+  return (
+    <div className="keys-bar">
+      <p className="hint">Para usar em outro computador: exporte aqui e importe lá. Vão junto o túnel fixo, o servidor próprio, o TURN e a qualidade dos celulares. <b>Ligue o túnel fixo em um computador por vez</b>: com os dois ligados, a Cloudflare divide os celulares entre eles.</p>
+      <div className="row-actions">
+        <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setMessage(null); setMode('exportar'); }}><Download size={13} /> Exportar…</button>
+        <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setMessage(null); void window.studio.phoneConfigPick().then((file) => file && setMode({ file }), fail); }}><Upload size={13} /> Importar…</button>
+      </div>
+      {mode && (
+        <form className="settings-form keys-form" onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+          <p className="hint">{exporting
+            ? 'O arquivo leva o token do túnel e as senhas do servidor e do TURN, criptografados com esta senha. Guarde a senha: sem ela o arquivo não abre.'
+            : <>Senha do arquivo <b>{mode.file}</b>. As conexões dele substituem as deste computador.</>}</p>
+          <label className="option-field"><span className="option-label">Senha</span><input className="field" type="password" autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 6 caracteres" /></label>
+          {exporting && <label className="option-field"><span className="option-label">Repita a senha</span><input className="field" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>}
+          {exporting && confirm && password !== confirm && <p className="device-error">As senhas não são iguais.</p>}
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={close}>Cancelar</button>
+            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>{busy ? 'Aguarde…' : exporting ? 'Exportar' : 'Importar'}</button>
+          </div>
+        </form>
+      )}
+      {message && <p className={message.ok ? 'hint keys-ok' : 'device-error'}>{message.text}</p>}
     </div>
   );
 }
@@ -704,8 +862,68 @@ export function DriveDialog({ onClose }: { onClose: () => void }) {
       )}
       {busy && <p className="hint">{busy}</p>}
       {error && <p className="device-error">{error}</p>}
+      <DriveKeysBar configured={state.configured} onImported={(s) => { apply(s); setEditing(false); setSecret(''); }} />
       <div className="modal-actions"><button type="button" className="btn btn-primary" onClick={onClose}>Concluir</button></div>
     </Modal>
+  );
+}
+
+/** Exportar/importar a chave do Google Drive (e a conta conectada) num arquivo protegido por senha. */
+function DriveKeysBar({ configured, onImported }: { configured: boolean; onImported: (s: DriveState) => void }) {
+  const [mode, setMode] = useState<null | 'exportar' | { file: string }>(null);
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const close = () => { setMode(null); setPassword(''); setConfirm(''); };
+  const fail = (e: unknown) => setMessage({ ok: false, text: ipcError(e) });
+  const submit = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      if (mode === 'exportar') {
+        const r = await window.studio.driveKeysExport(password);
+        if (r) {
+          setMessage({ ok: true, text: `Exportado (chave${r.connected ? ' e conta conectada' : ''}): ${r.path}` });
+          close();
+        }
+      } else if (mode) {
+        const s = await window.studio.driveKeysImport(password);
+        setMessage({ ok: true, text: s.connected ? `Importado: chave e conta${s.email ? ` ${s.email}` : ''}. Já pode enviar replays.` : 'Chave importada. Falta entrar com a conta do Google.' });
+        close();
+        onImported(s);
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exporting = mode === 'exportar';
+  const ready = password.length >= 6 && (!exporting || password === confirm);
+  return (
+    <div className="keys-bar">
+      <h3 className="group-title"><KeyRound size={14} /> Levar para outro computador</h3>
+      <div className="row-actions">
+        <button type="button" className="btn btn-small" disabled={busy || !configured} title={configured ? undefined : 'Cadastre a chave primeiro'} onClick={() => { setMessage(null); setMode('exportar'); }}><Download size={13} /> Exportar chaves…</button>
+        <button type="button" className="btn btn-small" disabled={busy} onClick={() => { setMessage(null); void window.studio.driveKeysPick().then((file) => file && setMode({ file }), fail); }}><Upload size={13} /> Importar chaves…</button>
+      </div>
+      {mode && (
+        <form className="settings-form keys-form" onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+          <p className="hint">{exporting
+            ? 'O arquivo leva o ID e a chave secreta do cliente, a conta conectada (sem precisar entrar de novo) e o nome da pasta, criptografados com esta senha. Guarde a senha: sem ela o arquivo não abre.'
+            : <>Senha do arquivo <b>{mode.file}</b>. A chave e a conta dele substituem as deste computador.</>}</p>
+          <label className="option-field"><span className="option-label">Senha</span><input className="field" type="password" autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 6 caracteres" /></label>
+          {exporting && <label className="option-field"><span className="option-label">Repita a senha</span><input className="field" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>}
+          {exporting && confirm && password !== confirm && <p className="device-error">As senhas não são iguais.</p>}
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={close}>Cancelar</button>
+            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>{busy ? 'Aguarde…' : exporting ? 'Exportar' : 'Importar'}</button>
+          </div>
+        </form>
+      )}
+      {message && <p className={message.ok ? 'hint keys-ok' : 'device-error'}>{message.text}</p>}
+    </div>
   );
 }
 
@@ -883,6 +1101,28 @@ export function SessionsDialog({ project, onRestored, onClose }: { project: Proj
       )}
       {error && <p className="device-error">{error}</p>}
       <div className="modal-actions"><button type="button" className="btn" onClick={onClose}>Fechar</button></div>
+    </Modal>
+  );
+}
+
+/** Configurações › Sobre: nome, versão e build do programa. */
+export function AboutDialog({ onClose }: { onClose: () => void }) {
+  const date = APP_INFO.date ? new Date(APP_INFO.date).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+  return (
+    <Modal title="Sobre o Estúdio ao Vivo" onClose={onClose}>
+      <div className="about">
+        <p className="about-name">Estúdio ao Vivo</p>
+        <p className="about-version">Versão {APP_INFO.version}</p>
+        <dl className="about-list">
+          <dt>Build</dt><dd>{APP_INFO.build || '— (versão de desenvolvimento)'}</dd>
+          <dt>Gerado em</dt><dd>{date}</dd>
+          {APP_INFO.commit && <><dt>Código</dt><dd>{APP_INFO.commit}</dd></>}
+        </dl>
+        <p className="hint">Versão no padrão <b>maior.menor.correção</b>: o último número sobe quando há só correções, o do meio quando chegam recursos novos e o primeiro em mudanças grandes. O build sobe a cada instalador gerado.</p>
+      </div>
+      <div className="modal-actions">
+        <button type="button" className="btn btn-primary" onClick={onClose}>Fechar</button>
+      </div>
     </Modal>
   );
 }

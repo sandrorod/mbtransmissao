@@ -102,6 +102,10 @@ input[type='range'] { accent-color: var(--accent); }
 .zone-item { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .zone-item > .panel, .zone-item > .stage-box { flex: 1; min-height: 0; min-width: 0; }
 .zone-item > .panel { overflow-y: auto; overflow-x: hidden; }
+/* Ao rolar uma área, o título fica parado no topo e só o conteúdo rola por baixo dele */
+.zone-item > .panel > .panel-head:first-child { position: sticky; top: -12px; z-index: 4; margin: -12px -12px 4px; padding: 12px 66px 6px 12px; background: var(--panel); border-radius: var(--radius) var(--radius) 0 0; }
+/* (66px à direita = os 54px reservados para expandir/fechar a área + os 12px da borda que o título agora cobre) */
+.area-popup-body > .panel > .panel-head:first-child { padding-right: 12px; }
 .zone-item .panel-head, .zone-item .stage-head { cursor: grab; }
 .zone-item-dragging { opacity: .45; }
 .zone-item.drop-start::before, .zone-item.drop-end::after { content: ''; position: absolute; z-index: 5; background: var(--accent); border-radius: 2px; pointer-events: none; }
@@ -230,6 +234,12 @@ body.resizing * { user-select: none; }
 .scene-button small { color: var(--muted); font-weight: 400; font-size: 8.8px; }
 .scene-button:hover { border-color: var(--accent); }
 .scene-active .scene-button { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+/* Setinha da cena (fontes abertas/fechadas) junto do nome */
+.scene-chevron { display: inline-flex; flex: none; margin-right: -4px; opacity: .85; }
+.scene-button > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Fontes da cena ativa, logo abaixo dela */
+.scene-sources-row { list-style: none; margin: 0 0 4px 10px; padding-left: 8px; border-left: 2px solid var(--accent); }
+.scene-sources-row .scene-sources { margin-top: 2px; }
 .scene-active .scene-button small { color: var(--accent-ink); }
 .scene-edit { flex: 1; display: flex; gap: 2px; }
 .scene-edit .field { flex: 1; height: 34px; }
@@ -354,6 +364,14 @@ body.resizing * { user-select: none; }
 .handle-r { left: 100%; top: 50%; width: 8px; height: 26px; margin: -13px 0 0 -4px; cursor: ew-resize; }
 .handle-t { left: 50%; top: 0; width: 26px; height: 8px; margin: -4px 0 0 -13px; cursor: ns-resize; }
 .handle-b { left: 50%; top: 100%; width: 26px; height: 8px; margin: -4px 0 0 -13px; cursor: ns-resize; }
+/* Imagem encostada na borda do Programa (ex.: mídia em tela cheia): as alças ficavam metade para fora da
+   tela e quase não dava para pegar a borda de corte. Ficam por dentro da imagem, e cada alça tem uma área
+   de toque maior e invisível em volta. */
+.layer-box .handle-nw { margin: 0; } .layer-box .handle-ne { margin: 0 0 0 -12px; }
+.layer-box .handle-sw { margin: -12px 0 0 0; } .layer-box .handle-se { margin: -12px 0 0 -12px; }
+.layer-box .handle-l { margin: -13px 0 0 0; } .layer-box .handle-r { margin: -13px 0 0 -8px; }
+.layer-box .handle-t { margin: 0 0 0 -13px; } .layer-box .handle-b { margin: -8px 0 0 -13px; }
+.layer-box .handle::before { content: ''; position: absolute; inset: -8px; }
 .layer-videos { position: fixed; left: -10000px; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .layer-video { width: 320px; height: 180px; }
 
@@ -887,3 +905,40 @@ button.replay-chip:hover { color: var(--text); border-color: var(--accent); }
 .tile-level { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; pointer-events: none; }
 .tile-level .level { height: 3px; border-radius: 0; background: rgba(0, 0, 0, .45); }
 .tile-level .level-hold { display: none; }
+
+.steps { margin: 4px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.steps code, .hint code { background: var(--panel-2); padding: 0 4px; border-radius: 3px; }
+.video-tile { position: relative; }
+.video-tile-dragging { opacity: .45; }
+.video-tile-drop-before::before, .video-tile-drop-after::after { content: ''; position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.video-tile-drop-before::before { left: -6px; }
+.video-tile-drop-after::after { right: -6px; }
+
+/* Configurações › Sobre */
+.about { display: flex; flex-direction: column; gap: 10px; }
+.about-name { margin: 0; font-size: 20px; font-weight: 700; }
+.about-version { margin: -6px 0 0; font-size: 15px; color: var(--accent, #5fb3a8); font-weight: 600; }
+.about-list { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 4px 0; }
+.about-list dt { color: var(--muted, #8a8f98); }
+.about-list dd { margin: 0; }
+
+/* Telas extras (monitores) */
+.screen-menu { width: 300px; z-index: 200; gap: 2px; }
+.screen-menu-title { padding: 6px 10px 4px; font-size: 10.4px; color: var(--muted); }
+.screen-menu-title strong { color: var(--text); }
+.screen-menu-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 10.4px; }
+.screen-menu-item:hover { background: var(--panel); }
+.screen-menu-item input { accent-color: var(--accent); margin: 0; }
+.screen-menu-item svg { color: var(--accent); }
+.screen-menu-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.screen-menu-name small { color: var(--muted); font-size: 9.2px; }
+.screen-menu-empty, .screen-menu-hint { margin: 4px 10px 6px; font-size: 9.2px; color: var(--muted); line-height: 1.4; }
+.tile-mosaic { position: absolute; z-index: 2; left: 5px; bottom: 24px; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, .65); color: var(--accent); font-size: 7.6px; font-weight: 700; letter-spacing: .04em; pointer-events: none; }
+.stage-screen-btn { margin-left: auto; display: inline-flex; flex: none; }
+.stage-screen-btn + .area-expand-inline { margin-left: 4px; }
+
+/* Bateria do celular na miniatura (canto de baixo, à direita) */
+.tile-battery { position: absolute; z-index: 2; right: 5px; bottom: 7px; display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px; border-radius: 4px; background: rgba(0, 0, 0, .7); color: var(--text); font-size: 8.8px; font-weight: 700; line-height: 11px; font-variant-numeric: tabular-nums; }
+.tile-battery-charging { color: var(--ok); }
+.tile-battery-low { color: var(--warn); }
+.tile-battery-critical { background: var(--danger); color: #1c0604; }

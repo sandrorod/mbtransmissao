@@ -59,7 +59,8 @@ export function VignetteEditor({ url, cut, onCut, onLength, chroma, onChroma, pi
           if (canvas.width !== v.videoWidth) { canvas.width = v.videoWidth; canvas.height = v.videoHeight; }
           const g = canvas.getContext('2d');
           g?.clearRect(0, 0, canvas.width, canvas.height);
-          g?.drawImage(keyer.current.process(v, chroma) ?? v, 0, 0);
+          const out = keyer.current.process(v, chroma);
+          if (out) g?.drawImage(out, 0, 0);
         }
       }
       frame = requestAnimationFrame(loop);

@@ -8,8 +8,7 @@ import { ConfirmDialog, ReplayGalleryDialog } from './Dialogs';
 import { MIN_CUT, VignetteEditor } from './VignetteEditor';
 import { clipName } from '../utils/replayNames';
 
-const isMac = navigator.platform.toLowerCase().includes('mac');
-export const REPLAY_SHORTCUT = isMac ? '⌘R ou Ctrl+R' : 'Ctrl+R';
+export const REPLAY_SHORTCUT = 'a tecla R';
 /** Quanto tempo segurar o tempo do replay para abrir a troca. */
 const HOLD_MS = 450;
 const DRAG_CLIP = 'application/x-estudio-replay';
@@ -61,7 +60,7 @@ function ReplayTime({ seconds, onChange }: { seconds: number; onChange: (s: numb
       <button
         type="button"
         className={`replay-chip ${open ? 'replay-chip-open' : ''}`}
-        data-tip={open ? undefined : `Replay de ${seconds} s (${isMac ? '⌘R' : 'Ctrl+R'} durante a transmissão). Segure para alterar o tempo.`}
+        data-tip={open ? undefined : `Replay de ${seconds} s (tecla R durante a transmissão). Segure para alterar o tempo.`}
         aria-label={`Tempo do replay: ${seconds} segundos. Segure para alterar.`}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -73,7 +72,7 @@ function ReplayTime({ seconds, onChange }: { seconds: number; onChange: (s: numb
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(true); } }}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <Clapperboard size={12} /> {seconds} s · {isMac ? '⌘R' : 'Ctrl+R'}
+        <Clapperboard size={12} /> {seconds} s · R
       </button>
       {open && (
         <span className="replay-time-pop" role="dialog" aria-label="Tempo do replay">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { Headphones, Settings2, Volume2, VolumeX } from 'lucide-react';
+import { Headphones, Settings2, Trash2, Volume2, VolumeX } from 'lucide-react';
 import { mixer } from '../audio/engine';
 import { displayName } from '../devices/identify';
 import { usePooledStream } from '../devices/pool';
@@ -7,7 +7,7 @@ import type { AudioSettings, Source } from '../types/studio';
 import { LevelBar } from './common';
 import { audioSpecOf, isMedia, isPage, videoSpecOf } from './DevicesPanel';
 
-function Channel({ source, hidden, onChange, onSettings }: { source: Source; hidden: boolean; onChange: (patch: Partial<AudioSettings>) => void; onSettings?: () => void }) {
+function Channel({ source, hidden, onChange, onSettings, onRemove }: { source: Source; hidden: boolean; onChange: (patch: Partial<AudioSettings>) => void; onSettings?: () => void; onRemove: () => void }) {
   // Widget: o som vem da mesma captura da imagem (já aberta para o programa), não abre nada novo.
   // Vídeo da área Mídias: igual, o som vem da mesma captura da imagem.
   const web = isPage(source.device.deviceId) || isMedia(source.device.deviceId);
@@ -34,6 +34,7 @@ function Channel({ source, hidden, onChange, onSettings }: { source: Source; hid
         {web && hidden && <span className="status-tag" title="O widget está oculto no programa: o som dele não vai para a live."><i />Oculto</span>}
         {web && pooled.stream && !stream && <span className="status-tag status-falhou" title="A captura desta página veio sem som. Reabra o widget."><i />Sem som</span>}
         {onSettings && <button type="button" className="icon-btn" aria-label={`Configurar ${source.name}`} title="Configurações" onClick={onSettings}><Settings2 size={13} /></button>}
+        <button type="button" className="icon-btn icon-btn-remove" aria-label={`Remover ${displayName(source.name)} do mixer`} title={web ? 'Remover do mixer: o som deste widget/mídia deixa de ir para a live (a imagem continua)' : 'Remover do mixer (sai da cena ativa; volta por Dispositivos › Adicionar ao mixer)'} onClick={onRemove}><Trash2 size={13} /></button>
       </div>
       <LevelBar read={() => mixer.peak(source.id)} />
       <div className="channel-controls">
@@ -48,7 +49,7 @@ function Channel({ source, hidden, onChange, onSettings }: { source: Source; hid
   );
 }
 
-export function MixerPanel({ sources, hiddenIds, onChange, onSettings }: { sources: Source[]; hiddenIds: Set<string>; onChange: (id: string, patch: Partial<AudioSettings>) => void; onSettings: (source: Source) => void }) {
+export function MixerPanel({ sources, hiddenIds, onChange, onSettings, onRemove }: { sources: Source[]; hiddenIds: Set<string>; onChange: (id: string, patch: Partial<AudioSettings>) => void; onSettings: (source: Source) => void; onRemove: (source: Source) => void }) {
   return (
     <section className="panel" aria-label="Mixer de áudio">
       <header className="panel-head">
@@ -61,7 +62,7 @@ export function MixerPanel({ sources, hiddenIds, onChange, onSettings }: { sourc
       {sources.length === 0 && <p className="empty-text">Nenhuma fonte de áudio na cena ativa.</p>}
       <ul className="channel-list">
         {sources.map((source) => (
-          <Channel key={source.id} source={source} hidden={hiddenIds.has(source.id)} onChange={(patch) => onChange(source.id, patch)} onSettings={isPage(source.device.deviceId) ? undefined : () => onSettings(source)} />
+          <Channel key={source.id} source={source} hidden={hiddenIds.has(source.id)} onChange={(patch) => onChange(source.id, patch)} onSettings={isPage(source.device.deviceId) ? undefined : () => onSettings(source)} onRemove={() => onRemove(source)} />
         ))}
       </ul>
     </section>

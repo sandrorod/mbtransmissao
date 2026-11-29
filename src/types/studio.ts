@@ -275,6 +275,28 @@ export interface Project {
 }
 
 /** Preferências do computador (valem para qualquer projeto). */
+/** Tela (monitor) ligada ao Mac. */
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+  /** É a tela onde está a janela do Estúdio (uma saída em tela cheia cobriria o app). */
+  studio: boolean;
+}
+
+/**
+ * O que uma tela extra mostra: 'programa' ou 'dispositivo:<nome normalizado>'.
+ * Uma tela mostra uma coisa só; a mesma coisa pode ir para várias telas.
+ */
+export interface ScreenAssignment {
+  /** Id da tela no macOS e o nome dela (reencontra pelo nome se o id mudar). */
+  display: string;
+  name: string;
+  target: string;
+}
+
 export interface Preferences {
   camera: DeviceRef | null;
   microphone: DeviceRef | null;
@@ -296,15 +318,23 @@ export interface Preferences {
   /** Servidor TURN para o vídeo dos celulares atravessar redes restritas (4G); null = só STUN. */
   turn: TurnServer | null;
   /** "Celular em outra rede" por: túnel rápido da Cloudflare (link muda) ou o servidor próprio (publicAddress). */
-  remoteMode: 'cloudflare' | 'servidor';
+  remoteMode: 'cloudflare' | 'servidor' | 'fixo';
+  /** "Celular em outra rede" ligado: volta sozinho ao abrir o Estúdio. */
+  remoteOn: boolean;
   /** Qualidade pedida aos celulares. */
   phoneQuality: PhoneQuality;
   /** Dispositivo que assume o Programa quando ele fica sem câmera (nome normalizado). */
   masterDevice: string | null;
   /** Dispositivos que entram POR CIMA no Programa, sem tirar quem está no ar (nomes normalizados). */
   overlayDevices: string[];
+  /** Ordem das miniaturas de vídeo em Dispositivos (nomes normalizados; quem não está na lista vai no fim). */
+  deviceOrder: string[];
   /** Tamanho das miniaturas em Dispositivos (fração de 1/3 da largura). */
   tileScale: number;
+  /** Dispositivos que formam o Mosaico (nomes normalizados). */
+  mosaicDevices: string[];
+  /** Telas extras ligadas e o que cada uma mostra. */
+  screens: ScreenAssignment[];
   /** Nomes dados aos dispositivos pelo operador (chave: nome normalizado do aparelho). */
   names: Record<string, string>;
   /** Onde fica cada área da tela e o tamanho dela. */
@@ -466,6 +496,7 @@ export interface OutputSettings {
 }
 
 export const OUTPUT_PRESETS = [
+  { label: '1080p · 30 fps · máxima nitidez (12 Mbps: internet com 20 Mbps de envio)', width: 1920, height: 1080, fps: 30, bitrate: 12000 },
   { label: '1080p · 30 fps (recomendado)', width: 1920, height: 1080, fps: 30, bitrate: 8000 },
   { label: '1080p · 60 fps (pesado: exige Mac forte)', width: 1920, height: 1080, fps: 60, bitrate: 9000 },
   { label: '720p · 30 fps', width: 1280, height: 720, fps: 30, bitrate: 4000 },
@@ -480,7 +511,7 @@ export const DEFAULT_OUTPUT: OutputSettings = { width: 1920, height: 1080, fps: 
 /** Padrão antigo: quem ainda está nele passa para o novo (não mexe em quem escolheu outra coisa). */
 export const OLD_DEFAULT_BITRATE = 6000;
 
-export const DEFAULT_PHONE_QUALITY: PhoneQuality = { mbps: 6, priority: 'equilibrio' };
+export const DEFAULT_PHONE_QUALITY: PhoneQuality = { mbps: 10, priority: 'equilibrio' };
 /** Miniaturas dos dispositivos: 0,64 de 1/3 da largura era o tamanho fixo de antes. */
 export const DEFAULT_TILE_SCALE = 0.64;
 export const TILE_SCALE_MIN = 0.4;
@@ -500,10 +531,14 @@ export const EMPTY_PREFERENCES: Preferences = {
   publicAddress: '',
   turn: null,
   remoteMode: 'cloudflare',
+  remoteOn: false,
   phoneQuality: DEFAULT_PHONE_QUALITY,
   masterDevice: null,
   overlayDevices: [],
+  deviceOrder: [],
   tileScale: DEFAULT_TILE_SCALE,
+  mosaicDevices: [],
+  screens: [],
   names: {},
   layout: DEFAULT_LAYOUT,
   hud: { quality: true, viewers: true, chat: false },
@@ -661,6 +696,15 @@ export interface DriveUploadResult {
 }
 
 /** Resultado de importar um arquivo de chaves. */
+/** Resultado de importar o arquivo de conexão dos celulares (as preferências voltam para a tela aplicar). */
+export interface PhoneConfigImport {
+  link: PhoneLink;
+  items: string[];
+  publicAddress: string | null;
+  turn: TurnServer | null;
+  phoneQuality: PhoneQuality | null;
+}
+
 export interface KeysImportResult {
   channels: number;
   destinations: number;
@@ -731,8 +775,12 @@ export interface PhoneLink {
   urls: string[];
   publicUrl: string | null;
   /** Por onde "Celular em outra rede" liga e se o servidor próprio já tem endereço e chave. */
-  remoteMode: 'cloudflare' | 'servidor';
+  remoteMode: 'cloudflare' | 'servidor' | 'fixo';
   relayReady: boolean;
+  /** Túnel fixo da Cloudflare configurado (endereço público). */
+  fixedTunnel: { url: string } | null;
+  /** TURN da Cloudflare configurado (null = não) e se a última renovação deu certo. */
+  turnCloudflare: { ok: boolean; error: string | null } | null;
   /** Celulares de outra rede (túnel ligado pelo operador). */
   remote: RemoteState;
   port: number;
@@ -824,6 +872,10 @@ export interface StudioApi {
   setFullScreen(on: boolean): Promise<void>;
   /** Avisa quando a janela entra/sai da tela cheia (pelo app, pelo menu ou pelo botão verde do macOS). */
   onFullScreen(cb: (on: boolean) => void): () => void;
+  /** Telas (monitores) ligadas ao Mac. */
+  listDisplays(): Promise<DisplayInfo[]>;
+  /** Uma tela foi ligada, desligada ou mudou de resolução. */
+  onDisplaysChanged(cb: () => void): () => void;
   listNativeDevices(): Promise<NativeDevices>;
   probeVideoModes(label: string): Promise<VideoMode[] | null>;
   /** Esquece os modos já consultados (um aparelho novo com o mesmo nome pode ser outro). */
@@ -845,9 +897,19 @@ export interface StudioApi {
   phoneLink(): Promise<PhoneLink>;
   newPhoneLink(): Promise<PhoneLink>;
   /** Liga/desliga o endereço público para celulares de outra rede (pelo túnel da Cloudflare ou pelo servidor próprio). */
-  setPhoneRemote(on: boolean, mode?: 'cloudflare' | 'servidor'): Promise<PhoneLink>;
+  setPhoneRemote(on: boolean, mode?: 'cloudflare' | 'servidor' | 'fixo'): Promise<PhoneLink>;
+  /** Túnel fixo da Cloudflare: endereço público e token (token null = mantém; address null = apaga). */
+  setPhoneFixedTunnel(address: string | null, token: string | null): Promise<PhoneLink>;
   /** Servidor próprio dos celulares: endereço e chave (chave null = mantém a guardada; '' = apaga). */
   setPhoneRelay(address: string, secret: string | null): Promise<PhoneLink>;
+  /** TURN da Cloudflare (keyId null = remove). Testa a chave antes de guardar. */
+  setTurnCloudflare(keyId: string | null, token: string | null): Promise<PhoneLink>;
+  /** Salva túnel fixo, servidor próprio, TURN e qualidade num arquivo com senha (para levar a outro computador); null = cancelado. */
+  phoneConfigExport(password: string): Promise<{ path: string; items: string[] } | null>;
+  /** Escolhe o arquivo de conexão a importar (devolve o nome; null = cancelado). */
+  phoneConfigPick(): Promise<string | null>;
+  /** Abre o arquivo escolhido com a senha e passa a usar as conexões dele neste computador. */
+  phoneConfigImport(password: string): Promise<PhoneConfigImport>;
   /** STUN/TURN usados na conexão com os celulares. */
   phoneIce(): Promise<RTCIceServer[]>;
   /** Mudou o estado do endereço público (preparando → ligado, caiu…). */
@@ -916,6 +978,12 @@ export interface StudioApi {
   driveOpenFolder(): Promise<void>;
   /** Liga/desliga o envio automático de cada replay cortado. */
   driveSetAuto(on: boolean): Promise<DriveState>;
+  /** Salva a chave (e a conta) do Drive num arquivo protegido por senha, para levar a outro computador. */
+  driveKeysExport(password: string): Promise<{ path: string; connected: boolean } | null>;
+  /** Escolhe o arquivo de chaves do Drive a importar (nome do arquivo ou null). */
+  driveKeysPick(): Promise<string | null>;
+  /** Abre o arquivo escolhido com a senha e passa a usar a chave (e a conta) dele. */
+  driveKeysImport(password: string): Promise<DriveState>;
   /** Pasta do projeto no Drive (cria se faltar) e o link dela; share = qualquer pessoa com o link pode ver. */
   driveProjectFolder(share?: boolean): Promise<{ url: string; shared: boolean; project: string }>;
   /** Terminou um envio automático (depois de um corte). */

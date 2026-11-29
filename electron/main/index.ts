@@ -26,6 +26,7 @@ import { closeAllPages, closePage, openPage, reloadPage, scrollPage } from '../s
 import { lanAddresses, PhoneServer, type IceServer } from '../services/phoneServer';
 import { RemoteTunnel } from '../services/remoteTunnel';
 import { relayBase, RelayClient } from '../services/relayClient';
+import { CloudflareTurn, validTurnKey, type TurnKey } from '../services/cloudflareTurn';
 import { MediaFiles, registerMediaScheme } from '../services/mediaFiles';
 import { output as validOutput, validPageUrl } from '../../src/utils/validate';
 import type { PhoneLink, WebPage } from '../../src/types/studio';
@@ -53,6 +54,13 @@ let phones: PhoneServer | null = null;
 let tunnel: RemoteTunnel | null = null;
 /** Celulares de outra rede pelo domínio próprio (camera-relay no Easypanel). */
 let relay: RelayClient | null = null;
+/** Túnel fixo da Cloudflare com o domínio do operador (link fixo, borda em São Paulo). */
+let fixedTunnel: RemoteTunnel | null = null;
+const cloudflareTurn = new CloudflareTurn();
+/** STUN/TURN atuais (o servidor dos celulares pede na hora de cada conexão). */
+let iceSource: (() => Promise<IceServer[]>) | null = null;
+/** Religa o link para outra rede ao abrir o Estúdio (se estava ligado). */
+let autoRemote: (() => Promise<void>) | null = null;
 let e2ePhone: BrowserWindow | null = null;
 let destinations: DestinationStore | null = null;
 let youtube: YoutubeAccounts | null = null;
@@ -388,6 +396,23 @@ const PRIVACY_PANES = {
   screen: 'Privacy_ScreenCapture',
 } as const;
 
+/** Telas ligadas ao Mac, para escolher onde mostrar o Programa ou um dispositivo. */
+function displayList(): import('../../src/types/studio').DisplayInfo[] {
+  const primary = screen.getPrimaryDisplay().id;
+  const studio = mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()).id : primary;
+  return screen.getAllDisplays().map((d, i) => ({
+    id: String(d.id),
+    name: d.label || (d.internal ? 'Tela do Mac' : `Monitor ${i + 1}`),
+    width: Math.round(d.size.width * d.scaleFactor),
+    height: Math.round(d.size.height * d.scaleFactor),
+    primary: d.id === primary,
+    studio: d.id === studio,
+  }));
+}
+
+/** Janelas de saída abertas em outras telas (fecham junto com a janela principal). */
+const screenWindows = new Set<BrowserWindow>();
+
 function registerIpc(): void {
   ipcMain.handle(IPC.mediaAccess, (): MediaAccess => ({ camera: access('camera'), microphone: access('microphone'), screen: access('screen') }));
   ipcMain.handle(IPC.requestAccess, async (_e, kind: unknown) => {
@@ -411,6 +436,11 @@ function registerIpc(): void {
     app.relaunch();
     app.exit(0);
   });
+  ipcMain.handle(IPC.listDisplays, () => displayList());
+  const displaysChanged = () => toWindow(IPC.displaysChanged, null);
+  screen.on('display-added', displaysChanged);
+  screen.on('display-removed', displaysChanged);
+  screen.on('display-metrics-changed', displaysChanged);
   ipcMain.handle(IPC.setFullScreen, (_e, on: unknown) => {
     if (typeof on !== 'boolean' || !mainWindow || mainWindow.isDestroyed()) return;
     // Já está no modo pedido (ex.: tela cheia pelo botão verde): não haverá evento, então avisa já.
@@ -481,7 +511,15 @@ function registerIpc(): void {
   });
   ipcMain.handle(IPC.loadPreferences, async () => validatePreferences(await readJson(userFile('preferencias.json'))));
   ipcMain.handle(IPC.savePreferences, async (_e, prefs: unknown) => {
-    await writeJson(userFile('preferencias.json'), validatePreferences(prefs) satisfies Preferences);
+    // Modo/estado do link para outra rede são do processo principal: a tela pode ter uma cópia antiga.
+    const disk = (await readJson(userFile('preferencias.json'))) as Record<string, unknown> | null;
+    const next = validatePreferences(prefs);
+    if (disk) {
+      const saved = validatePreferences(disk);
+      next.remoteMode = saved.remoteMode;
+      next.remoteOn = saved.remoteOn;
+    }
+    await writeJson(userFile('preferencias.json'), (disk && disk.remoteOn === undefined ? (({ remoteOn: _r, ...rest }) => rest)(next) : next) as Preferences);
     markChanged();
   });
 
@@ -523,11 +561,35 @@ function registerIpc(): void {
 
   // ----- Celulares (link / QR Code) -----
   /** STUN públicos e, se o operador configurou, o TURN dele (necessário em muitas redes 4G). */
-  const iceFor = (prefs: Preferences): IceServer[] => {
+  /** TURN da Cloudflare (celular no 4G/5G): id e token cifrados pelo Keychain, só neste computador. */
+  const turnFile = () => dataFile('turn-cloudflare.json');
+  const turnKey = async (): Promise<TurnKey | null> => {
+    const raw = (await readJson(turnFile())) as { keyId?: string; tokenEnc?: string } | null;
+    if (!raw?.keyId || !raw.tokenEnc) return null;
+    try {
+      return { keyId: raw.keyId, token: safeStorage.decryptString(Buffer.from(raw.tokenEnc, 'base64')) };
+    } catch {
+      return null;
+    }
+  };
+  let turnError: string | null = null;
+  const iceFor = async (prefs: Preferences): Promise<IceServer[]> => {
     const list: IceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
     if (prefs.turn) list.push({ urls: prefs.turn.urls.split(','), username: prefs.turn.username, credential: prefs.turn.credential });
+    const key = await turnKey();
+    if (key) {
+      try {
+        list.push(...(await cloudflareTurn.servers(key)).filter((s) => s.username));
+        turnError = null;
+      } catch (e) {
+        turnError = e instanceof Error ? e.message : String(e);
+        remoteLog(`TURN da Cloudflare: ${turnError}`);
+      }
+    }
     return list;
   };
+  const currentIce = async () => iceFor(validatePreferences(await readJson(userFile('preferencias.json'))));
+  iceSource = currentIce;
   /** Chave do servidor próprio: fica só neste computador, cifrada pelo Keychain (não vai para a nuvem). */
   const relayFile = () => dataFile('servidor-celulares.json');
   const relaySecret = async (): Promise<string> => {
@@ -548,44 +610,104 @@ function registerIpc(): void {
   const remoteLog = (line: string) => void appendFile(dataFile('transmissao.log'), `${new Date().toISOString()} ${line}\n`, 'utf8').catch(() => undefined);
   const link = async (): Promise<PhoneLink> => {
     const prefs = validatePreferences(await readJson(userFile('preferencias.json')));
-    if (phones) phones.ice = iceFor(prefs);
+    if (phones) phones.ice = await iceFor(prefs);
     const token = phones?.token ?? '';
     const off = { state: 'desligado' as const, url: null, message: null };
     // O que estiver ligado manda; desligado, mostra o estado do modo escolhido (erro, por exemplo).
-    const tunnelState = tunnel?.state ?? off;
-    const relayState = relay?.state ?? off;
-    const remote = relayState.state !== 'desligado' && (prefs.remoteMode === 'servidor' || tunnelState.state === 'desligado') ? relayState : tunnelState.state !== 'desligado' ? tunnelState : prefs.remoteMode === 'servidor' ? relayState : tunnelState;
+    const states = { cloudflare: tunnel?.state ?? off, servidor: relay?.state ?? off, fixo: fixedTunnel?.state ?? off };
+    const active = (Object.keys(states) as (keyof typeof states)[]).find((k) => states[k].state !== 'desligado');
+    const remote = states[prefs.remoteMode].state !== 'desligado' ? states[prefs.remoteMode] : active ? states[active] : states[prefs.remoteMode];
+    const fixed = await fixedConfig();
     return {
       urls: phones?.port ? lanAddresses().map((ip) => `https://${ip}:${phones!.port}/c/${token}`) : [],
       publicUrl: remote.state === 'ligado' && remote.url ? `${remote.url}/c/${token}` : null,
       remoteMode: prefs.remoteMode,
       relayReady: Boolean(await relayConfig()),
+      fixedTunnel: fixed ? { url: fixed.url } : null,
+      turnCloudflare: (await turnKey()) ? { ok: turnError === null, error: turnError } : null,
       remote,
       port: phones?.port ?? 0,
       running: Boolean(phones?.port),
       error: phones?.error ?? null,
     };
   };
+  /** Túnel fixo da Cloudflare (domínio próprio): endereço + token cifrado, só neste computador. */
+  const fixedFile = () => dataFile('tunel-fixo.json');
+  async function fixedConfig(): Promise<{ url: string; token: string } | null> {
+    const raw = (await readJson(fixedFile())) as { url?: string; tokenEnc?: string } | null;
+    if (!raw?.url || !raw.tokenEnc) return null;
+    try {
+      return { url: raw.url, token: safeStorage.decryptString(Buffer.from(raw.tokenEnc, 'base64')) };
+    } catch {
+      return null;
+    }
+  }
+  ipcMain.handle(IPC.setPhoneFixedTunnel, async (_e, address: unknown, token: unknown) => {
+    if (address === null) {
+      fixedTunnel?.stop();
+      await writeJson(fixedFile(), null);
+      return link();
+    }
+    const base = typeof address === 'string' ? relayBase(address) : null;
+    if (!base || !base.startsWith('https://')) throw new Error('Use o endereço público do túnel com https:// (ex.: https://cam.seudominio.com.br).');
+    const current = await fixedConfig();
+    const clean = typeof token === 'string' ? token.trim().replace(/^.*(--token|service install)\s+/, '') : '';
+    if (clean && !/^[A-Za-z0-9_=+/.-]{40,4000}$/.test(clean)) throw new Error('Token inválido: copie o token do túnel (o texto longo depois de --token).');
+    const finalToken = clean || current?.token;
+    if (!finalToken) throw new Error('Cole o token do túnel.');
+    await writeJson(fixedFile(), { url: base, tokenEnc: safeStorage.encryptString(finalToken).toString('base64') });
+    // Ligado: religa com os dados novos.
+    if (fixedTunnel && fixedTunnel.state.state !== 'desligado' && phones?.port) {
+      fixedTunnel.stop();
+      void fixedTunnel.start(phones.port, { url: base, token: finalToken, certificate: phones.certificate });
+    }
+    return link();
+  });
   const remoteChanged = () => void link().then((l) => toWindow(IPC.phoneRemoteChanged, l));
   ipcMain.handle(IPC.phoneLink, () => link());
   ipcMain.handle(IPC.newPhoneLink, async () => {
     await phones?.newToken();
     return link();
   });
-  ipcMain.handle(IPC.setPhoneRemote, async (_e, on: unknown, mode: unknown) => {
+  const applyRemote = async (on: unknown, mode: unknown): Promise<void> => {
     if (!phones?.port) throw new Error('O servidor dos celulares não está ligado.');
     const prefs = validatePreferences(await readJson(userFile('preferencias.json')));
-    const chosen = mode === 'servidor' || mode === 'cloudflare' ? mode : prefs.remoteMode;
-    if (chosen !== prefs.remoteMode) await writeJson(userFile('preferencias.json'), { ...prefs, remoteMode: chosen } satisfies Preferences);
+    const chosen = mode === 'servidor' || mode === 'cloudflare' || mode === 'fixo' ? mode : prefs.remoteMode;
+    // Guarda o modo e se está ligado: ao abrir o Estúdio de novo, o link volta sozinho.
+    if (chosen !== prefs.remoteMode || prefs.remoteOn !== (on === true)) await writeJson(userFile('preferencias.json'), { ...prefs, remoteMode: chosen, remoteOn: on === true } satisfies Preferences);
     tunnel ??= new RemoteTunnel(dataFile('cloudflared'), remoteLog, remoteChanged);
     relay ??= new RelayClient(relayConfig, () => phones?.certificate ?? '', remoteLog, remoteChanged);
+    fixedTunnel ??= new RemoteTunnel(dataFile('cloudflared'), remoteLog, remoteChanged);
     // Um caminho por vez: trocar de modo desliga o outro.
     if (on !== true || chosen !== 'cloudflare') tunnel.stop();
     if (on !== true || chosen !== 'servidor') relay.stop();
+    if (on !== true || chosen !== 'fixo') fixedTunnel.stop();
     if (on === true && chosen === 'cloudflare') void tunnel.start(phones.port);
     if (on === true && chosen === 'servidor') await relay.start(phones.port);
+    if (on === true && chosen === 'fixo') {
+      const fixed = await fixedConfig();
+      if (!fixed) throw new Error('Preencha o endereço e o token do túnel fixo em “Túnel fixo da Cloudflare”.');
+      void fixedTunnel.start(phones.port, { ...fixed, certificate: phones.certificate });
+    }
+  };
+  ipcMain.handle(IPC.setPhoneRemote, async (_e, on: unknown, mode: unknown) => {
+    await applyRemote(on, mode);
     return link();
   });
+  autoRemote = async () => {
+    const raw = (await readJson(userFile('preferencias.json'))) as Record<string, unknown> | null;
+    const prefs = validatePreferences(raw);
+    const fixed = await fixedConfig();
+    // Primeira vez com túnel fixo configurado (o operador ainda não escolheu ligar/desligar): já liga por ele.
+    if (fixed && raw && raw.remoteOn === undefined) {
+      remoteLog('túnel fixo configurado: ligando sozinho ao abrir o Estúdio');
+      await applyRemote(true, 'fixo');
+    } else if (prefs.remoteOn) {
+      remoteLog(`religando o link para outra rede (${prefs.remoteMode}) ao abrir o Estúdio`);
+      await applyRemote(true, prefs.remoteMode);
+    } else return;
+    remoteChanged();
+  };
   ipcMain.handle(IPC.setPhoneRelay, async (_e, address: unknown, secret: unknown) => {
     if (typeof address !== 'string') throw new Error('Endereço inválido.');
     const clean = address.trim();
@@ -648,7 +770,98 @@ function registerIpc(): void {
     await phones?.newReplayToken();
     return galleryLink();
   });
-  ipcMain.handle(IPC.phoneIce, async () => iceFor(validatePreferences(await readJson(userFile('preferencias.json')))));
+  ipcMain.handle(IPC.phoneIce, () => currentIce());
+  ipcMain.handle(IPC.setTurnCloudflare, async (_e, keyId: unknown, token: unknown) => {
+    if (keyId === null) {
+      await writeJson(turnFile(), null);
+      cloudflareTurn.forget();
+      turnError = null;
+      return link();
+    }
+    const key = { keyId: typeof keyId === 'string' ? keyId.trim() : '', token: typeof token === 'string' ? token.trim() : '' };
+    if (!validTurnKey(key)) throw new Error('Preencha o ID da chave TURN e o token da API (copiados da Cloudflare).');
+    cloudflareTurn.forget();
+    // Testa antes de guardar: chave errada avisa já, não no meio do jogo.
+    await cloudflareTurn.servers(key);
+    await writeJson(turnFile(), { keyId: key.keyId, tokenEnc: safeStorage.encryptString(key.token).toString('base64') });
+    turnError = null;
+    return link();
+  });
+  // ----- Arquivo de conexão dos celulares (túnel fixo, servidor, TURN): levar para outro computador -----
+  const CONFIG_KIND = 'estudio-conexao-celulares';
+  ipcMain.handle(IPC.phoneConfigExport, async (_e, password: unknown) => {
+    const prefs = validatePreferences(await readJson(userFile('preferencias.json')));
+    const fixed = await fixedConfig();
+    const secret = await relaySecret();
+    const turn = await turnKey();
+    const items = [fixed && 'túnel fixo', secret && prefs.publicAddress && 'servidor próprio', turn && 'TURN da Cloudflare', prefs.turn && 'outro TURN'].filter((v): v is string => Boolean(v));
+    if (items.length === 0) throw new Error('Não há túnel fixo, servidor nem TURN configurado para exportar.');
+    const data = {
+      kind: CONFIG_KIND,
+      fixed,
+      relay: secret && prefs.publicAddress ? { address: prefs.publicAddress, secret } : null,
+      turnCloudflare: turn,
+      turn: prefs.turn ?? null,
+      phoneQuality: prefs.phoneQuality,
+      remoteMode: prefs.remoteMode,
+    };
+    const sealed = sealKeys(data, typeof password === 'string' ? password : '');
+    const result = await dialog.showSaveDialog(mainWindow!, { title: 'Exportar conexão dos celulares', defaultPath: 'Conexão dos celulares.conexao', filters: [{ name: 'Conexão do Estúdio', extensions: ['conexao'] }] });
+    if (result.canceled || !result.filePath) return null;
+    await writeFile(result.filePath, sealed, { encoding: 'utf8', mode: 0o600 });
+    return { path: result.filePath, items };
+  });
+  let configPicked: string | null = null;
+  ipcMain.handle(IPC.phoneConfigPick, async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, { title: 'Importar conexão dos celulares', filters: [{ name: 'Conexão do Estúdio', extensions: ['conexao'] }], properties: ['openFile'] });
+    configPicked = result.canceled ? null : result.filePaths[0] ?? null;
+    return configPicked ? basename(configPicked) : null;
+  });
+  ipcMain.handle(IPC.phoneConfigImport, async (_e, password: unknown) => {
+    const notConfig = 'Este arquivo não é uma conexão de celulares do Estúdio ao Vivo.';
+    if (!configPicked) throw new Error('Escolha o arquivo de conexão.');
+    if ((await stat(configPicked)).size > 256 * 1024) throw new Error(notConfig);
+    const data = openKeys(await readFile(configPicked, 'utf8'), typeof password === 'string' ? password : '') as Record<string, unknown> | null;
+    if (!data || data.kind !== CONFIG_KIND) throw new Error(notConfig);
+    const items: string[] = [];
+    const fixed = data.fixed as { url?: unknown; token?: unknown } | null;
+    const fixedBase = fixed && typeof fixed.url === 'string' ? relayBase(fixed.url) : null;
+    const fixedToken = fixed && typeof fixed.token === 'string' && /^[A-Za-z0-9_=+/.-]{40,4000}$/.test(fixed.token) ? fixed.token : null;
+    const relayData = data.relay as { address?: unknown; secret?: unknown } | null;
+    const relayAddress = relayData && typeof relayData.address === 'string' ? relayBase(relayData.address) : null;
+    const relaySecretNew = relayData && typeof relayData.secret === 'string' && relayData.secret.length >= 16 && relayData.secret.length <= 500 ? relayData.secret : null;
+    const cf = data.turnCloudflare as { keyId?: unknown; token?: unknown } | null;
+    const cfKey = cf && typeof cf.keyId === 'string' && typeof cf.token === 'string' ? { keyId: cf.keyId, token: cf.token } : null;
+    // As preferências passam pela mesma validação de sempre (valor estranho volta ao padrão).
+    const prefs = validatePreferences({ publicAddress: relayAddress ?? '', turn: data.turn, phoneQuality: data.phoneQuality, remoteMode: data.remoteMode });
+    if (fixedBase?.startsWith('https://') && fixedToken) {
+      await writeJson(fixedFile(), { url: fixedBase, tokenEnc: safeStorage.encryptString(fixedToken).toString('base64') });
+      items.push('túnel fixo');
+      if (fixedTunnel && fixedTunnel.state.state !== 'desligado' && phones?.port) {
+        fixedTunnel.stop();
+        void fixedTunnel.start(phones.port, { url: fixedBase, token: fixedToken, certificate: phones.certificate });
+      }
+    }
+    if (relayAddress && relaySecretNew) {
+      await writeJson(relayFile(), { secretEnc: safeStorage.encryptString(relaySecretNew).toString('base64') });
+      items.push('servidor próprio');
+    }
+    if (cfKey && validTurnKey(cfKey)) {
+      await writeJson(turnFile(), { keyId: cfKey.keyId, tokenEnc: safeStorage.encryptString(cfKey.token).toString('base64') });
+      cloudflareTurn.forget();
+      turnError = null;
+      items.push('TURN da Cloudflare');
+    }
+    if (prefs.turn) items.push('outro TURN');
+    if (items.length === 0) throw new Error('O arquivo não tem nenhuma conexão válida.');
+    // O modo escolhido é do processo principal (a tela não o grava): só troca se o modo do arquivo funciona aqui.
+    const disk = validatePreferences(await readJson(userFile('preferencias.json')));
+    const usable = { fixo: items.includes('túnel fixo'), servidor: items.includes('servidor próprio'), cloudflare: true };
+    if (usable[prefs.remoteMode] && disk.remoteMode !== prefs.remoteMode) await writeJson(userFile('preferencias.json'), { ...disk, remoteMode: prefs.remoteMode } satisfies Preferences);
+    configPicked = null;
+    remoteLog(`conexão dos celulares importada: ${items.join(', ')}`);
+    return { link: await link(), items, publicAddress: relayAddress && relaySecretNew ? relayAddress : null, turn: prefs.turn ?? null, phoneQuality: data.phoneQuality ? prefs.phoneQuality : null };
+  });
   ipcMain.handle(IPC.phonesReady, () => phones?.setStudioReady() ?? []);
   ipcMain.handle(IPC.sendToPhone, (_e, id: unknown, message: unknown) => {
     if (typeof id === 'string') phones?.send(id, message);
@@ -936,6 +1149,33 @@ function registerIpc(): void {
     if (url.startsWith('https://drive.google.com/')) await shell.openExternal(url);
   });
   ipcMain.handle(IPC.driveSetAuto, (_e, on: unknown) => gd().setAuto(on === true));
+  // Arquivo com a chave (e a conta) do Drive, cifrado por senha: levar para outro computador.
+  const DRIVE_KIND = 'estudio-chaves-drive';
+  ipcMain.handle(IPC.driveKeysExport, async (_e, password: unknown) => {
+    const data = await gd().exportPortable();
+    if (!data) throw new Error('Não há chave do Google Drive cadastrada para exportar.');
+    const sealed = sealKeys({ kind: DRIVE_KIND, drive: data }, typeof password === 'string' ? password : '');
+    const result = await dialog.showSaveDialog(mainWindow!, { title: 'Exportar chaves do Google Drive', defaultPath: 'Chaves do Google Drive.drive', filters: [{ name: 'Chaves do Google Drive', extensions: ['drive'] }] });
+    if (result.canceled || !result.filePath) return null;
+    await writeFile(result.filePath, sealed, { encoding: 'utf8', mode: 0o600 });
+    return { path: result.filePath, connected: Boolean(data.refreshToken) };
+  });
+  let driveKeysPicked: string | null = null;
+  ipcMain.handle(IPC.driveKeysPick, async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, { title: 'Importar chaves do Google Drive', filters: [{ name: 'Chaves do Google Drive', extensions: ['drive'] }], properties: ['openFile'] });
+    driveKeysPicked = result.canceled ? null : result.filePaths[0] ?? null;
+    return driveKeysPicked ? basename(driveKeysPicked) : null;
+  });
+  ipcMain.handle(IPC.driveKeysImport, async (_e, password: unknown) => {
+    const notDrive = 'Este arquivo não é um arquivo de chaves do Google Drive do Estúdio ao Vivo.';
+    if (!driveKeysPicked) throw new Error('Escolha o arquivo de chaves do Google Drive.');
+    if ((await stat(driveKeysPicked)).size > 256 * 1024) throw new Error(notDrive);
+    const data = openKeys(await readFile(driveKeysPicked, 'utf8'), typeof password === 'string' ? password : '') as { kind?: unknown; drive?: unknown } | null;
+    if (!data || data.kind !== DRIVE_KIND) throw new Error(notDrive);
+    const state = await gd().importPortable(data.drive);
+    driveKeysPicked = null;
+    return state;
+  });
   ipcMain.handle(IPC.driveProjectFolder, async (_e, share: unknown) => ({ ...(await gd().projectFolder(await projectName(), share === true)), project: await projectName() }));
 
   // ----- Arquivo de chaves (canais do YouTube + destinos), protegido por senha -----
@@ -1060,7 +1300,42 @@ function createWindow(): void {
   mainWindow.on('enter-full-screen', () => toWindow(IPC.fullScreenChanged, true));
   mainWindow.on('leave-full-screen', () => toWindow(IPC.fullScreenChanged, false));
   if (SELF_TEST && process.env.OBS_TEST_SHOW === '1') mainWindow.showInactive();
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Saída em outra tela (Programa ou dispositivo): janela em branco aberta pela própria interface, que desenha nela.
+  // Só "tela:<id do monitor>" com about:blank; qualquer outra janela continua proibida.
+  mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    const match = /^tela:(\d+)$/.exec(frameName);
+    const display = match ? screen.getAllDisplays().find((d) => String(d.id) === match[1]) : undefined;
+    if (url !== 'about:blank' || !display) return { action: 'deny' };
+    const { x, y, width, height } = display.bounds;
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        x, y, width, height,
+        frame: false,
+        show: true,
+        hasShadow: false,
+        backgroundColor: '#000000',
+        enableLargerThanScreen: true,
+        fullscreenable: true,
+        title: 'Estúdio ao Vivo · tela',
+        webPreferences: { backgroundThrottling: false },
+      },
+    };
+  });
+  mainWindow.webContents.on('did-create-window', (win, { frameName }) => {
+    const id = /^tela:(\d+)$/.exec(frameName)?.[1];
+    const display = screen.getAllDisplays().find((d) => String(d.id) === id);
+    if (!display) return;
+    screenWindows.add(win);
+    win.on('closed', () => screenWindows.delete(win));
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    win.setBounds(display.bounds);
+    // Tela cheia "simples": cobre a barra de menus e o Dock daquela tela, sem a animação de outro espaço do macOS.
+    if (process.platform === 'darwin') win.setSimpleFullScreen(true);
+    else win.setFullScreen(true);
+  });
+  mainWindow.on('close', () => { for (const win of screenWindows) if (!win.isDestroyed()) win.destroy(); });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!DEV_URL || !url.startsWith(DEV_URL)) event.preventDefault();
   });
@@ -1167,6 +1442,7 @@ if (!app.requestSingleInstanceLock()) {
       drive = makeDrive(userFile('google-drive.json'));
     }
     phones = new PhoneServer(dataFile('celular.json'), (event) => toWindow(IPC.phoneEvent, event));
+    phones.iceProvider = () => (iceSource ? iceSource() : Promise.resolve(phones?.ice ?? []));
     phones.gallery = (rest, url, req, res) => handleGallery({
       list: () => replay.list(),
       folders: () => replay.folders(),
@@ -1213,6 +1489,9 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     registerIpc();
+    // Link para outra rede que estava ligado volta sozinho (depois de registrar: é lá que o religar é montado).
+    // Testes não abrem túnel nenhum.
+    if (!SELF_TEST && !E2E) void autoRemote?.().catch((e: unknown) => void appendFile(dataFile('transmissao.log'), `${new Date().toISOString()} link para outra rede não religou: ${e instanceof Error ? e.message : String(e)}\n`, 'utf8').catch(() => undefined));
     installMenu();
     void replay.end();
     void replay.camStopAll();
@@ -1236,6 +1515,7 @@ if (!app.requestSingleInstanceLock()) {
     live?.stop();
     tunnel?.stop();
     relay?.stop();
+    fixedTunnel?.stop();
     phones?.stop();
     closeAllPages();
   });

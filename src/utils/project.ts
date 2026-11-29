@@ -4,7 +4,7 @@ import { DEFAULT_AUDIO, DEFAULT_VIDEO, ROLES, type DeviceKind, type DeviceRef, t
 export const newId = () => crypto.randomUUID();
 
 /** Celulares e páginas não são aparelhos do Mac: aparecem e somem sozinhos, sem pedir substituto. */
-export const isVirtualDevice = (deviceId: string) => deviceId.startsWith('celular:') || deviceId.startsWith('pagina:') || deviceId.startsWith('midia:');
+export const isVirtualDevice = (deviceId: string) => deviceId.startsWith('celular:') || deviceId.startsWith('pagina:') || deviceId.startsWith('midia:') || deviceId.startsWith('mosaico:');
 
 /** Tira uma fonte de todas as cenas e da lista de fontes. */
 export function removeSource(project: Project, sourceId: string): Project {

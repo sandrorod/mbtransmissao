@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Clapperboard, Ear, Eye, EyeOff, Globe, Info, Maximize2, MessageCircle, Minimize2, Mic, Pencil, Send, Play, Plus, Square, QrCode, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, Smartphone, SwitchCamera, Trash2, Video, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, ChevronDown, ChevronRight, Clapperboard, Ear, Eye, EyeOff, Globe, Info, LayoutGrid, Maximize2, MessageCircle, Minimize2, Mic, Pencil, Send, Play, Plus, Square, QrCode, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, Smartphone, SwitchCamera, Trash2, Video, Volume2, VolumeX } from 'lucide-react';
 import { audioConstraints, LevelMeter, mixer } from '../audio/engine';
 import { usefulFps } from '../devices/avfoundation';
 import { audioType, baseName, displayName, videoType, type SystemDevice } from '../devices/identify';
@@ -10,6 +10,7 @@ import { videoConstraints } from '../devices/videoOptions';
 import { DEFAULT_TILE_SCALE, DEFAULT_VIDEO, TILE_SCALE_MAX, TILE_SCALE_MIN, type Source, type VideoMode, type WebPage } from '../types/studio';
 import { LevelBar, Modal, StatusTag, VideoView } from './common';
 import { startDeviceDrag, type DeviceDrag } from './ScenesPanel';
+import { isMosaic } from '../devices/mosaic';
 
 /** Pico de uma entrada (para os medidores); devolve -Infinity enquanto não há sinal. */
 export function useLevel(stream: MediaStream | null): () => number {
@@ -146,7 +147,17 @@ interface VideoTileProps {
   onSound: (on: boolean) => void;
   /** Master (assume o Programa vazio) ou sobreposição (entra por cima). */
   role: 'master' | 'overlay' | null;
+  /** Outra miniatura solta em cima desta: muda a ordem (antes/depois desta). */
+  onDropTile: (fromDeviceId: string, before: boolean) => void;
+  /** Faz parte do Mosaico (null = não se aplica: o próprio Mosaico). */
+  mosaic: boolean | null;
+  onMosaic: (on: boolean) => void;
+  /** Botão do monitor (mostrar em outra tela), montado pelo App. */
+  screenButton: ReactNode;
 }
+
+/** Miniatura sendo arrastada agora (o conteúdo do arrasto só pode ser lido ao soltar). */
+let draggingTile: string | null = null;
 
 /** Situação de um aparelho de vídeo pelo que está aberto no pool. */
 function useVideoStatus(device: SystemDevice, present: boolean) {
@@ -164,20 +175,31 @@ function VideoSpecs({ device, modes, page, stats, track }: { device: SystemDevic
   if (isPhone(device.deviceId)) stats = phones.statsOf(device.deviceId);
   const phone = isPhone(device.deviceId);
   const isWeb = isPage(device.deviceId);
-  const type = phone ? 'Celular (link / QR Code)' : isWeb ? 'Página da web' : videoType(device.label);
+  const grid = isMosaic(device.deviceId);
+  const type = phone ? 'Celular (link / QR Code)' : isWeb ? 'Página da web' : grid ? 'Mosaico (grade dos dispositivos marcados)' : videoType(device.label);
   const summary = videoSummary(modes);
   return (
     <dl className="device-specs">
       <dt>Tipo</dt><dd>{type}</dd>
       <dt>Nome no sistema</dt><dd title={device.label}>{baseName(device.label) || '—'}</dd>
       {isWeb && page && <><dt>Endereço</dt><dd title={page.url}>{page.url}</dd><dt>Tamanho</dt><dd>{page.width}×{page.height}</dd></>}
-      {!phone && !isWeb && <><dt>Resoluções</dt><dd title={summary.sizes}>{summary.sizes}</dd>{summary.fps && <><dt>FPS</dt><dd title={summary.fps}>{summary.fps}</dd></>}</>}
+      {!phone && !isWeb && !grid && <><dt>Resoluções</dt><dd title={summary.sizes}>{summary.sizes}</dd>{summary.fps && <><dt>FPS</dt><dd title={summary.fps}>{summary.fps}</dd></>}</>}
       {phone && stats && (
         <>
           <dt>Recebendo</dt>
           <dd className={stats.fps > 0 && stats.fps < 24 ? 'warn-text' : ''}>{stats.width}×{stats.height} · {stats.fps} fps</dd>
           <dt>Conexão</dt>
           <dd className={stats.lost >= 2 ? 'warn-text' : ''}>{stats.codec || '—'} · {(stats.kbps / 1000).toFixed(1).replace('.', ',')} Mbps · perda {String(stats.lost).replace('.', ',')}%{stats.freezes ? ` · ${stats.freezes} travadas` : ''}</dd>
+          {stats.path && (
+            <>
+              <dt>Caminho</dt>
+              <dd className={stats.path === 'direto' ? '' : 'warn-text'}>
+                {stats.path === 'direto' ? 'direto pelo Wi‑Fi' : stats.path === 'turn' ? 'servidor TURN (pela internet)' : 'pela internet (o roteador não liga os aparelhos direto)'}
+                {stats.rttMs !== null ? ` · ${stats.rttMs} ms` : ''}
+                {stats.bufferMs > 300 ? ` · reserva ${(stats.bufferMs / 1000).toFixed(1).replace('.', ',')} s` : ''}
+              </dd>
+            </>
+          )}
         </>
       )}
       {phone && stats?.sent && (
@@ -194,6 +216,17 @@ function VideoSpecs({ device, modes, page, stats, track }: { device: SystemDevic
       {!phone && track?.width ? <><dt>Recebendo</dt><dd>{track.width}×{track.height}{track.frameRate ? ` · ${Math.round(track.frameRate)} fps` : ''}</dd></> : null}
     </dl>
   );
+}
+
+/** Bateria do celular na miniatura. O retrato é o próprio relato: só redesenha quando chega um novo (a cada 5 s). */
+function PhoneBattery({ deviceId }: { deviceId: string }) {
+  const sent = useSyncExternalStore(phones.subscribeStats, () => phones.sentOf(deviceId));
+  if (!sent) return null;
+  const { battery, charging } = sent;
+  if (battery === null) return <span className="tile-battery" title="Este aparelho não informa a bateria (o iPhone não libera esse dado para páginas)"><BatteryMedium size={11} />—</span>;
+  const level = charging ? 'charging' : battery <= 10 ? 'critical' : battery <= 20 ? 'low' : 'ok';
+  const Icon = charging ? BatteryCharging : battery <= 20 ? BatteryLow : battery <= 70 ? BatteryMedium : BatteryFull;
+  return <span className={`tile-battery tile-battery-${level}`} title={`Bateria do celular: ${battery}%${charging ? ' · carregando' : ''}`}><Icon size={11} />{battery}%</span>;
 }
 
 /** Botão do chat do celular, com o número de mensagens não lidas. */
@@ -257,20 +290,53 @@ function VideoTile(p: VideoTileProps) {
   const pooled = usePooledStream(spec);
   const phone = isPhone(device.deviceId);
   const web = isPage(device.deviceId);
+  const grid = isMosaic(device.deviceId);
   const name = displayName(device.label) || 'Câmera sem nome';
+  const [mark, setMark] = useState<'before' | 'after' | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const side = (e: ReactDragEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return e.clientX < r.left + r.width / 2 ? 'before' as const : 'after' as const;
+  };
   return (
     <li
-      className={`video-tile ${p.previewing ? 'video-tile-on' : ''} ${!present ? 'video-tile-missing' : ''} ${p.replay === false ? 'video-tile-noreplay' : ''}`}
-      draggable={present && !renaming && !info && !chatting}
-      onDragStart={(e) => startDeviceDrag(e, { deviceId: device.deviceId, label: device.label, kind: 'video' })}
-      title={present ? 'Arraste para uma cena para colocá-lo nela' : undefined}
+      className={`video-tile ${p.previewing ? 'video-tile-on' : ''} ${!present ? 'video-tile-missing' : ''} ${p.replay === false ? 'video-tile-noreplay' : ''} ${mark ? `video-tile-drop-${mark}` : ''} ${dragging ? 'video-tile-dragging' : ''}`}
+      draggable={!renaming && !info && !chatting}
+      onDragStart={(e) => {
+        draggingTile = device.deviceId;
+        setDragging(true);
+        // Desconectado só muda de lugar na lista (não dá para pôr numa cena).
+        if (present) startDeviceDrag(e, { deviceId: device.deviceId, label: device.label, kind: 'video' });
+        else e.dataTransfer.setData('text/plain', name);
+        e.dataTransfer.effectAllowed = 'copyMove';
+      }}
+      onDragEnd={() => { draggingTile = null; setDragging(false); setMark(null); }}
+      onDragOver={(e) => {
+        if (!draggingTile || draggingTile === device.deviceId) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        const next = side(e);
+        if (next !== mark) setMark(next);
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMark(null); }}
+      onDrop={(e) => {
+        const from = draggingTile;
+        setMark(null);
+        if (!from || from === device.deviceId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        p.onDropTile(from, side(e) === 'before');
+      }}
+      title={present ? 'Arraste para mudar a ordem, ou para uma cena para colocá-lo nela' : 'Arraste para mudar a ordem'}
     >
       <div className="tile-screen" onDoubleClick={p.onPreview} title="Dois cliques para pôr ou tirar da prévia">
         {present && <input type="checkbox" className="tile-check" checked={p.checked} aria-label={`Selecionar ${name}`} onChange={(e) => p.onCheck(e.target.checked)} onDoubleClick={(e) => e.stopPropagation()} />}
         {present ? <VideoView pooled={pooled} settings={p.source?.video} compact /> : <div className="tile-off">Desconectado</div>}
         <span className={`tile-dot status-${status}`} title={status}><i /></span>
         {p.role && <span className={`tile-role tile-role-${p.role}`} title={p.role === 'master' ? 'Master: assume o Programa quando ele fica sem câmera' : 'Sobreposição: entra por cima, sem tirar quem está no ar'}>{p.role === 'master' ? 'MASTER' : 'SOBREPÕE'}</span>}
+        {p.mosaic && <span className="tile-mosaic" title="Faz parte do Mosaico">MOSAICO</span>}
         {p.replay !== null && <span className={`tile-replay ${p.replay ? 'tile-replay-on' : ''}`} title={p.replay ? 'Grava replay durante a transmissão' : 'Replay desligado: não grava replay'}>{p.replay ? 'REPLAY' : 'SEM REPLAY'}</span>}
+        {phone && present && <PhoneBattery deviceId={device.deviceId} />}
         {p.sound?.on && <div className="tile-level"><LevelBar read={p.sound.read} /></div>}
         <button type="button" className="tile-info" onClick={() => setInfo(true)} aria-label={`Informações de ${name}`} title="Informações do dispositivo"><Info size={13} /></button>
       </div>
@@ -278,7 +344,7 @@ function VideoTile(p: VideoTileProps) {
         <RenameField label={device.label} onRename={p.onRename} onDone={() => setRenaming(false)} className="tile-rename" />
       ) : (
         <strong className="tile-name" title={`${device.label} · dois cliques para renomear`} onDoubleClick={() => setRenaming(true)}>
-          {phone ? <Smartphone size={11} /> : web ? <Globe size={11} /> : <Video size={11} />}
+          {phone ? <Smartphone size={11} /> : web ? <Globe size={11} /> : grid ? <LayoutGrid size={11} /> : <Video size={11} />}
           <span>{name}</span>
         </strong>
       )}
@@ -308,6 +374,10 @@ function VideoTile(p: VideoTileProps) {
         {p.replay !== null && (
           <button type="button" className={`icon-btn tile-btn ${p.replay ? 'icon-btn-on' : 'tile-btn-off'}`} aria-pressed={p.replay} onClick={() => p.onReplay(!p.replay)} aria-label={p.replay ? `Desligar o replay de ${name}` : `Ligar o replay de ${name}`} title={p.replay ? 'Replay ligado: clique para não gravar replay deste dispositivo' : 'Replay desligado: clique para gravar replay deste dispositivo'}><Clapperboard size={14} /></button>
         )}
+        {p.mosaic !== null && (
+          <button type="button" className={`icon-btn tile-btn ${p.mosaic ? 'icon-btn-on' : ''}`} aria-pressed={p.mosaic} disabled={!present} onClick={() => p.onMosaic(!p.mosaic)} aria-label={p.mosaic ? `Tirar ${name} do mosaico` : `Pôr ${name} no mosaico`} title={p.mosaic ? 'No Mosaico: clique para tirar' : 'Pôr no Mosaico (grade com os dispositivos marcados)'}><LayoutGrid size={14} /></button>
+        )}
+        {p.screenButton}
         <button type="button" className="icon-btn tile-btn" onClick={p.onSettings} aria-label={`Configurações de ${name}`} title="Configurações"><Settings2 size={14} /></button>
         <button type="button" className="icon-btn tile-btn icon-btn-remove" onClick={p.onRemove} aria-label={`Remover ${name}`} title="Remover da lista"><Trash2 size={14} /></button>
       </div>
@@ -420,6 +490,11 @@ interface Props {
   replayOf: (device: SystemDevice) => boolean | null;
   onReplay: (device: SystemDevice, on: boolean) => void;
   roleOf: (device: SystemDevice) => 'master' | 'overlay' | null;
+  /** Miniatura arrastada para antes/depois de outra: nova ordem das entradas de vídeo. */
+  onReorder: (fromDeviceId: string, toDeviceId: string, before: boolean) => void;
+  mosaicOf: (device: SystemDevice) => boolean | null;
+  onMosaic: (device: SystemDevice, on: boolean) => void;
+  screenButton: (device: SystemDevice) => ReactNode;
   /** Tamanho das miniaturas (barrinha no topo da área). */
   tileScale: number;
   onTileScale: (scale: number) => void;
@@ -467,6 +542,10 @@ export function DevicesPanel(props: Props) {
       replay={props.replayOf(entry.device)}
       onReplay={(on) => props.onReplay(entry.device, on)}
       role={props.roleOf(entry.device)}
+      onDropTile={(from, before) => props.onReorder(from, entry.device.deviceId, before)}
+      mosaic={props.mosaicOf(entry.device)}
+      onMosaic={(on) => props.onMosaic(entry.device, on)}
+      screenButton={props.screenButton(entry.device)}
       sound={props.soundOf(entry.device)}
       onSound={(on) => props.onSound(entry.device, on)}
     />

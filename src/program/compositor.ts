@@ -342,6 +342,11 @@ export interface OverlayFrame {
   black: number;
 }
 
+/** Quanto a câmera que saiu pode segurar a imagem esperando a nova. */
+const HOLD_MAX_MS = 2500;
+/** Sem câmera nova ainda: espera o master entrar (ele entra logo depois de a câmera sair). */
+const HOLD_GRACE_MS = 400;
+
 export class Compositor {
   canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -486,14 +491,42 @@ export class Compositor {
     this.overlay = frame;
   }
 
+  /**
+   * Câmera que acabou de sair do programa: continua no ar até a que entrou mandar a primeira imagem
+   * (abrir o vídeo leva de 100 ms a 1 s). Sem isso o programa ficava preto entre uma câmera e outra,
+   * e também entre tirar a câmera e o dispositivo master assumir.
+   */
+  private held: { layers: Layer[]; readers: Map<string, FrameReader>; since: number } | null = null;
+
   setLayers(layers: Layer[]): void {
+    const old = this.layers;
     this.layers = layers;
     const ids = new Set(layers.map((l) => l.id));
+    // Quem sai com imagem na tela (câmeras; widgets com chroma não, eles entram e saem na hora).
+    const departing: Layer[] = [];
+    const departingReaders = new Map<string, FrameReader>();
+    for (const layer of old) {
+      if (layer.hidden || layer.chroma?.enabled) continue;
+      const reader = this.readers.get(layer.id);
+      if (!reader?.latest) continue;
+      const next = layers.find((l) => l.id === layer.id);
+      if (next && next.track === reader.track && !next.hidden) continue;
+      departing.push(layer);
+      departingReaders.set(layer.id, reader);
+    }
     for (const layer of layers) {
       const reader = this.readers.get(layer.id);
       if (reader && reader.track === layer.track) continue;
-      reader?.stop();
+      if (reader && !departingReaders.has(layer.id)) reader.stop();
       if (layer.track) {
+        // Voltou para o programa antes de a troca terminar: reaproveita o vídeo que já estava aberto.
+        const back = this.held?.readers.get(layer.id);
+        if (back && back.track === layer.track) {
+          this.held!.readers.delete(layer.id);
+          this.held!.layers = this.held!.layers.filter((l) => l.id !== layer.id);
+          this.readers.set(layer.id, back);
+          continue;
+        }
         const created = new FrameReader(layer.track);
         created.onFrame = () => this.kick();
         this.readers.set(layer.id, created);
@@ -501,13 +534,41 @@ export class Compositor {
     }
     for (const [id, reader] of this.readers) {
       if (!ids.has(id)) {
-        reader.stop();
+        if (!departingReaders.has(id)) reader.stop();
         this.readers.delete(id);
         this.keyers.get(id)?.dispose();
         this.keyers.delete(id);
         this.keyed.delete(id);
       }
     }
+    if (departing.length > 0) {
+      this.releaseHeld();
+      for (const reader of departingReaders.values()) reader.onFrame = () => this.kick();
+      this.held = { layers: departing, readers: departingReaders, since: performance.now() };
+    }
+  }
+
+  private releaseHeld(): void {
+    if (!this.held) return;
+    const inUse = new Set(this.readers.values());
+    for (const reader of this.held.readers.values()) if (!inUse.has(reader)) reader.stop();
+    this.held = null;
+  }
+
+  /** Câmeras que saíram e ainda seguram a imagem (vazio quando a nova já tem quadro ou o tempo acabou). */
+  private heldLayers(): Layer[] {
+    const held = this.held;
+    if (!held) return [];
+    const age = performance.now() - held.since;
+    // Ainda esperando a primeira imagem de alguma câmera que entrou.
+    const pending = this.layers.some((l) => !l.hidden && !l.chroma?.enabled && !this.readers.get(l.id)?.latest);
+    // Sem câmera nova ainda: espera um pouco (o master entra logo depois de a câmera sair).
+    const nothingYet = !this.layers.some((l) => !l.hidden && !l.chroma?.enabled);
+    if (age > HOLD_MAX_MS || (!pending && !(nothingYet && age < HOLD_GRACE_MS))) {
+      this.releaseHeld();
+      return [];
+    }
+    return held.layers;
   }
 
   /**
@@ -587,6 +648,120 @@ export class Compositor {
     }
   }
 
+  /** Desenha uma fonte no programa; devolve true se era um quadro novo. */
+  private drawLayer(layer: Layer, reader: FrameReader, held: boolean): boolean {
+    const { ctx } = this;
+    const canvas = this.size;
+    const latest = reader.latest;
+    if (!latest) return false;
+    // Oculta não vai ao ar, mas o tamanho fica conhecido: a tela mostra a moldura pontilhada para selecionar e ajustar.
+    if (layer.hidden) {
+      if (!held) this.sizes.set(layer.id, { w: latest.videoWidth, h: latest.videoHeight });
+      return false;
+    }
+    let fresh = false;
+    const frameKey = held ? `saindo:${layer.id}` : layer.id;
+    if (this.lastFrameIds.get(frameKey) !== reader.frames) {
+      this.lastFrameIds.set(frameKey, reader.frames);
+      fresh = true;
+    }
+    const frame = { w: latest.videoWidth, h: latest.videoHeight };
+    if (!held) this.sizes.set(layer.id, frame);
+    let image: CanvasImageSource = latest;
+    if (layer.chroma?.enabled) {
+      let keyer = this.keyers.get(layer.id);
+      if (!keyer) {
+        keyer = new ChromaKeyer();
+        this.keyers.set(layer.id, keyer);
+      }
+      const stamp = `${reader.frames}|${layer.chroma.color}|${layer.chroma.similarity}|${layer.chroma.smoothness}`;
+      if (this.keyed.get(layer.id) === stamp && keyer.canvas.width > 0) image = keyer.canvas;
+      else {
+        const out = keyer.process(latest, layer.chroma);
+        if (out) {
+          image = out;
+          this.keyed.set(layer.id, stamp);
+        } else if (keyer.canvas.width > 0 && this.keyed.has(layer.id)) {
+          // Falhou neste quadro: repete o último já sem fundo.
+          image = keyer.canvas;
+        } else {
+          // Fundo removido nunca aparece: sem quadro limpo, o widget fica fora deste desenho.
+          return false;
+        }
+      }
+    }
+    const area = visibleArea(frame, layer.settings, layer.transform?.crop, layer.region ?? null);
+    const dest = placement(area, layer.transform, canvas);
+    const src = sourceRect(frame, area, layer.settings);
+    const rotation = layer.settings?.rotation ?? 0;
+    const sideways = rotation === 90 || rotation === 270;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.translate(dest.x + dest.w / 2, dest.y + dest.h / 2);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.scale(layer.settings?.mirror ? -1 : 1, 1);
+    const w = sideways ? dest.h : dest.w;
+    const h = sideways ? dest.w : dest.h;
+    const border = layer.border ?? null;
+    const look = layer.look ?? null;
+    const scale = canvas.h / 1080;
+    const styled = Boolean(border || look);
+    // Cantos: os da borda (se houver) ou os do estilo da mídia.
+    const radius = border ? border.radius : look?.radius ?? 0;
+    if (styled) {
+      ctx.save();
+      if (look && look.opacity < 1) ctx.globalAlpha = look.opacity;
+      if (look?.shadow) {
+        // Com cantos: sombra da forma arredondada. Sem cantos: sombra do contorno da própria imagem (PNG transparente).
+        if (radius > 0) dropShadow(ctx, dest, radius * scale, look.shadow, scale);
+        else {
+          ctx.shadowColor = look.shadow.color;
+          ctx.shadowBlur = look.shadow.blur * scale;
+          ctx.shadowOffsetX = look.shadow.distance * scale;
+          ctx.shadowOffsetY = look.shadow.distance * scale;
+        }
+      }
+    }
+    if (border) {
+      // Sombra: sem cantos arredondados ela segue o contorno da própria imagem (PNG transparente não ganha caixa preta).
+      if (border.style === 'sombra' && border.radius > 0) drawShadow(ctx, dest, border, scale);
+      else if (border.style === 'sombra') {
+        const lw = Math.max(1, border.width * scale);
+        ctx.shadowColor = border.color;
+        ctx.shadowBlur = lw * 3;
+        ctx.shadowOffsetX = lw;
+        ctx.shadowOffsetY = lw;
+      }
+    }
+    if (styled) {
+      // Cantos arredondados: a imagem é recortada no mesmo formato da borda.
+      if (radius > 0) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        roundedPath(ctx, dest, radius * scale);
+        ctx.clip();
+        ctx.translate(dest.x + dest.w / 2, dest.y + dest.h / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.scale(layer.settings?.mirror ? -1 : 1, 1);
+      }
+      const filter = look ? effectsFilter(look.effects, scale) : '';
+      if (filter) ctx.filter = filter;
+    }
+    try {
+      ctx.drawImage(image, src.x, src.y, src.w, src.h, -w / 2, -h / 2, w, h);
+    } catch {
+      // Quadro indisponível por um instante (troca de câmera): a camada some só nesse quadro.
+    }
+    if (styled) {
+      ctx.restore();
+      if (border) {
+        ctx.save();
+        if (look && look.opacity < 1) ctx.globalAlpha = look.opacity;
+        drawBorder(ctx, dest, border, scale);
+        ctx.restore();
+      }
+    }
+    return fresh;
+  }
+
   private paint(): void {
     const { ctx } = this;
     const canvas = this.size;
@@ -599,105 +774,15 @@ export class Compositor {
     const shown = (overlay?.layers ?? []).filter((l) => l.alpha > 0 && l.video.readyState >= 2 && l.video.videoWidth > 0);
     // Um vídeo inteiro e opaco por cima (sem fundo removido): a cena não aparece (nem precisa ser desenhada).
     const covered = shown.some((l) => l.alpha >= 1 && Math.abs(l.x) < 0.0001 && !l.chroma?.enabled);
-    for (const layer of covered ? [] : this.layers) {
+    const layers = covered ? [] : this.layers;
+    // Embaixo: a câmera que saiu, até a nova ter imagem (nunca fica preto na troca).
+    for (const layer of covered ? [] : this.heldLayers()) {
+      const reader = this.held?.readers.get(layer.id);
+      if (reader && this.drawLayer(layer, reader, true)) fresh = true;
+    }
+    for (const layer of layers) {
       const reader = this.readers.get(layer.id);
-      const latest = reader?.latest;
-      if (!reader || !latest) continue;
-      // Oculta não vai ao ar, mas o tamanho fica conhecido: a tela mostra a moldura pontilhada para selecionar e ajustar.
-      if (layer.hidden) {
-        this.sizes.set(layer.id, { w: latest.videoWidth, h: latest.videoHeight });
-        continue;
-      }
-      if (this.lastFrameIds.get(layer.id) !== reader.frames) {
-        this.lastFrameIds.set(layer.id, reader.frames);
-        fresh = true;
-      }
-      const frame = { w: latest.videoWidth, h: latest.videoHeight };
-      this.sizes.set(layer.id, frame);
-      let image: CanvasImageSource = latest;
-      if (layer.chroma?.enabled) {
-        let keyer = this.keyers.get(layer.id);
-        if (!keyer) {
-          keyer = new ChromaKeyer();
-          this.keyers.set(layer.id, keyer);
-        }
-        const stamp = `${reader.frames}|${layer.chroma.color}|${layer.chroma.similarity}|${layer.chroma.smoothness}`;
-        if (this.keyed.get(layer.id) === stamp && keyer.canvas.width > 0) image = keyer.canvas;
-        else {
-          const out = keyer.process(latest, layer.chroma);
-          image = out ?? latest;
-          if (out) this.keyed.set(layer.id, stamp);
-        }
-      }
-      const area = visibleArea(frame, layer.settings, layer.transform?.crop, layer.region ?? null);
-      const dest = placement(area, layer.transform, canvas);
-      const src = sourceRect(frame, area, layer.settings);
-      const rotation = layer.settings?.rotation ?? 0;
-      const sideways = rotation === 90 || rotation === 270;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.translate(dest.x + dest.w / 2, dest.y + dest.h / 2);
-      ctx.rotate((rotation * Math.PI) / 180);
-      ctx.scale(layer.settings?.mirror ? -1 : 1, 1);
-      const w = sideways ? dest.h : dest.w;
-      const h = sideways ? dest.w : dest.h;
-      const border = layer.border ?? null;
-      const look = layer.look ?? null;
-      const scale = canvas.h / 1080;
-      const styled = Boolean(border || look);
-      // Cantos: os da borda (se houver) ou os do estilo da mídia.
-      const radius = border ? border.radius : look?.radius ?? 0;
-      if (styled) {
-        ctx.save();
-        if (look && look.opacity < 1) ctx.globalAlpha = look.opacity;
-        if (look?.shadow) {
-          // Com cantos: sombra da forma arredondada. Sem cantos: sombra do contorno da própria imagem (PNG transparente).
-          if (radius > 0) dropShadow(ctx, dest, radius * scale, look.shadow, scale);
-          else {
-            ctx.shadowColor = look.shadow.color;
-            ctx.shadowBlur = look.shadow.blur * scale;
-            ctx.shadowOffsetX = look.shadow.distance * scale;
-            ctx.shadowOffsetY = look.shadow.distance * scale;
-          }
-        }
-      }
-      if (border) {
-        // Sombra: sem cantos arredondados ela segue o contorno da própria imagem (PNG transparente não ganha caixa preta).
-        if (border.style === 'sombra' && border.radius > 0) drawShadow(ctx, dest, border, scale);
-        else if (border.style === 'sombra') {
-          const lw = Math.max(1, border.width * scale);
-          ctx.shadowColor = border.color;
-          ctx.shadowBlur = lw * 3;
-          ctx.shadowOffsetX = lw;
-          ctx.shadowOffsetY = lw;
-        }
-      }
-      if (styled) {
-        // Cantos arredondados: a imagem é recortada no mesmo formato da borda.
-        if (radius > 0) {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          roundedPath(ctx, dest, radius * scale);
-          ctx.clip();
-          ctx.translate(dest.x + dest.w / 2, dest.y + dest.h / 2);
-          ctx.rotate((rotation * Math.PI) / 180);
-          ctx.scale(layer.settings?.mirror ? -1 : 1, 1);
-        }
-        const filter = look ? effectsFilter(look.effects, scale) : '';
-        if (filter) ctx.filter = filter;
-      }
-      try {
-        ctx.drawImage(image, src.x, src.y, src.w, src.h, -w / 2, -h / 2, w, h);
-      } catch {
-        // Quadro indisponível por um instante (troca de câmera): a camada some só nesse quadro.
-      }
-      if (styled) {
-        ctx.restore();
-        if (border) {
-          ctx.save();
-          if (look && look.opacity < 1) ctx.globalAlpha = look.opacity;
-          drawBorder(ctx, dest, border, scale);
-          ctx.restore();
-        }
-      }
+      if (reader && this.drawLayer(layer, reader, false)) fresh = true;
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     // Replay/abertura por cima: encaixado, com faixas pretas se a proporção for outra.
@@ -714,9 +799,11 @@ export class Compositor {
         const stamp = `${v.currentSrc}|${v.currentTime}|${l.chroma.color}|${l.chroma.similarity}|${l.chroma.smoothness}`;
         if (this.overlayStamp === stamp && this.overlayKeyer.canvas.width > 0) keyed = this.overlayKeyer.canvas;
         else {
-          keyed = this.overlayKeyer.process(v, l.chroma);
-          this.overlayStamp = keyed ? stamp : '';
+          keyed = this.overlayKeyer.process(v, l.chroma) ?? (this.overlayStamp && this.overlayKeyer.canvas.width > 0 ? this.overlayKeyer.canvas : null);
+          if (keyed) this.overlayStamp = stamp;
         }
+        // Vinheta com chroma sem quadro limpo: não desenha (nunca com o fundo).
+        if (!keyed) continue;
       }
       if (l.alpha >= 1 && w < canvas.w - 1 && !keyed) {
         ctx.fillStyle = '#000';
