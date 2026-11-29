@@ -9,3 +9,5 @@ build/ffmpeg/
 
 # Certificado de assinatura local (estável entre versões; nunca vai para o git)
 build/assinatura/
+# Bundle que alguma rodada do build deixou na raiz (o app usa out/main/index.js)
+/index.js

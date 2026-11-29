@@ -12,9 +12,11 @@ cp "$FF" build/ffmpeg/ffmpeg-original
 cp "$UNI" "$FF"
 trap 'cp build/ffmpeg/ffmpeg-original "$FF"' EXIT
 rm -rf dist
+# Número do build (sobe a cada instalador: npm run instalador) vira o CFBundleVersion do app.
+BUILD=$(cat build/numero-build.txt | tr -d "[:space:]")
 # 1) app universal (sem dmg) 2) assinatura local (sem ela o Mac com chip Apple diz que o app está "danificado")
 # 3) dmg com o app já assinado
-env -u ELECTRON_RUN_AS_NODE npx electron-builder --mac dir --universal -c.mac.identity=null
+env -u ELECTRON_RUN_AS_NODE npx electron-builder --mac dir --universal -c.mac.identity=null -c.buildVersion="$BUILD"
 # Nome do pacote SEM acento: o Electron monta o caminho dos auxiliares (Helper) a partir do CFBundleName e
 # confere byte a byte com o caminho real no disco. Com "ú" o disco guarda u + acento (NFD) e o Info.plist
 # "ú" (NFC): os bytes diferem e o Electron fecha o app ao abrir ("unexpected helper executable").
@@ -29,5 +31,5 @@ codesign --force --sign - "$APP/Contents/Resources/app.asar.unpacked/node_module
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 codesign -dr - "$APP"
-env -u ELECTRON_RUN_AS_NODE npx electron-builder --mac dmg --universal --prepackaged "$APP" -c.mac.identity=null
+env -u ELECTRON_RUN_AS_NODE npx electron-builder --mac dmg --universal --prepackaged "$APP" -c.mac.identity=null -c.buildVersion="$BUILD"
 ls -la dist/*.dmg

@@ -1,4 +1,6 @@
 import { resolve } from 'node:path';
+import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
@@ -26,12 +28,27 @@ function injectCsp(): Plugin {
   };
 }
 
+/** Versão mostrada em Configurações › Sobre (lida na hora do build: package.json + número de build + commit). */
+function versionInfo() {
+  const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string };
+  const build = Number(readFileSync(resolve(__dirname, 'build/numero-build.txt'), 'utf8').trim()) || 0;
+  let commit = '';
+  try {
+    commit = execSync('git rev-parse --short HEAD', { cwd: __dirname }).toString().trim();
+    if (execSync('git status --porcelain', { cwd: __dirname }).toString().trim()) commit += '+';
+  } catch {
+    // Sem git: fica sem o código do commit.
+  }
+  return { version: pkg.version, build, commit, date: new Date().toISOString() };
+}
+
 export default defineConfig({
   main: { build: { rollupOptions: { input: { index: resolve(__dirname, 'electron/main/index.ts') } } } },
   preload: { build: { rollupOptions: { input: { index: resolve(__dirname, 'electron/preload/index.ts') } } } },
   renderer: {
     root: __dirname,
     plugins: [react(), injectCsp()],
+    define: { __APP_INFO__: JSON.stringify(versionInfo()) },
     build: { rollupOptions: { input: { index: resolve(__dirname, 'index.html') } } },
   },
 });
