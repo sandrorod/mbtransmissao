@@ -9,25 +9,6 @@ const windows = new Map<string, { window: BrowserWindow; url: string; timer: Ret
 const HIDE_SCROLLBARS = '::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; } html, body { scrollbar-width: none !important; }';
 
 /**
- * Placar do StatCourt (maxscore): o "Comentário destaque" do YouTube entra deslizando por cima da página
- * (fixo no rodapé nas páginas 1, 3 e 4) e caía dentro dos widgets. Nos widgets ele nunca aparece.
- * O quadro é a linha que começa com o avatar redondo de 72 px com borda de 3 px.
- */
-const SCOREBOARD_HOSTS = ['maxscore.maisbasquete.com.br'];
-const HIDE_FEATURED_COMMENT = [
-  'div[style*="position: fixed"][style*="bottom: 8vh"]',
-  'div:has(> div[style*="width: 72px"][style*="height: 72px"][style*="border-radius: 50%"][style*="3px solid"])',
-].join(',\n') + ' { visibility: hidden !important; opacity: 0 !important; }';
-
-export const isScoreboard = (url: string) => {
-  try {
-    return SCOREBOARD_HOSTS.includes(new URL(url).hostname);
-  } catch {
-    return false;
-  }
-};
-
-/**
  * Script que acha o que rola no ponto (x, y) — a própria página ou uma caixa com rolagem dentro dela
  * (placares costumam rolar dentro de uma div) — e lê ou aplica a posição.
  */
@@ -152,7 +133,6 @@ export async function openPage(page: WebPage, requester: WebContents): Promise<s
     // montam o conteúdo depois (React) ainda não têm altura para rolar logo que carregam.
     window.webContents.on('did-finish-load', () => {
       void window.webContents.insertCSS(HIDE_SCROLLBARS).catch(() => undefined);
-      if (isScoreboard(window.webContents.getURL())) void window.webContents.insertCSS(HIDE_FEATURED_COMMENT).catch(() => undefined);
       for (const ms of [0, 1500, 4000, 8000]) setTimeout(() => applyScroll(window, windows.get(page.id)?.scroll ?? null), ms);
     });
     window.webContents.on('responsive', () => {
