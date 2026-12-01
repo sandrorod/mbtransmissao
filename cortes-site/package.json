@@ -1,0 +1,9 @@
+{
+  "name": "cortes-site",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Site dos vídeos do Cortes do Jogo (lê a pasta escolhida no Google Drive)",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.mjs", "test": "node --test" }
+}
