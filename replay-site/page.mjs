@@ -301,7 +301,8 @@ export function pageScript(config) {
     const items = all.filter((it) => (folder === 'todos' || it.group === folder) && matches(it));
     // Destaque: o mais novo (sem busca e com "Todos"). Se ele está tocando, fica até pausar.
     const playingHero = heroKey && cards.get(heroKey) && !cards.get(heroKey).el._video.paused;
-    const showHero = !q && folder === 'todos' && items.length > 1;
+    // Sem destaque grande no topo: todos os replays do mesmo tamanho na grade.
+    const showHero = false;
     const heroItem = !showHero ? null : playingHero ? all.find((it) => it.key === heroKey) || items[0] : items[0];
     const rest = heroItem ? items.filter((it) => it.key !== heroItem.key) : items;
     const key = JSON.stringify([q, folder, view.projectId, view.source, heroItem && heroItem.key, named.map((g) => [g.id, g.items.length]), items.map((it) => [it.key, sigOf(it)])]);
@@ -328,7 +329,7 @@ export function pageScript(config) {
       heroKey = null;
       setChildren(hero, []);
     }
-    section.textContent = heroItem && rest.length ? 'Anteriores' : '';
+    section.textContent = '';
     if (total === 0) setChildren(list, [state('', 'film', 'Nenhum replay ainda', 'Os lances aparecem aqui assim que o operador cortar o replay.')]);
     else if (items.length === 0) setChildren(list, [state('', 'search', 'Nada encontrado', 'Tente outra palavra.')]);
     else setChildren(list, rest.map(cardFor));
