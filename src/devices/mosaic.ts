@@ -31,6 +31,8 @@ const WIDTH = 1920;
 const HEIGHT = 1080;
 const FPS = 30;
 const GAP = 6;
+/** Tamanho e espaçamento da grade (a Prévia usa para pôr os nomes por cima de cada quadro). */
+export const MOSAIC_GRID = { width: WIDTH, height: HEIGHT, gap: GAP } as const;
 
 /**
  * Dispositivo "Mosaico": junta numa grade todos os dispositivos marcados como mosaico.
@@ -122,13 +124,8 @@ export class Mosaic {
       const video = held.reader?.latest;
       if (video) drawFit(ctx, video, video.videoWidth, video.videoHeight, cell, held.member.settings);
       else this.text('Sem sinal', cell.x + cell.w / 2, cell.y + cell.h / 2, Math.max(18, cell.h / 12), 'center');
-      // Nome do dispositivo no canto de baixo.
-      const size = Math.max(16, Math.min(34, cell.h / 14));
-      ctx.font = `600 ${size}px -apple-system, "Helvetica Neue", sans-serif`;
-      const w = ctx.measureText(held.member.name).width + size;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(cell.x + size * 0.4, cell.y + cell.h - size * 2, w, size * 1.6);
-      this.text(held.member.name, cell.x + size * 0.9, cell.y + cell.h - size * 1.2, size, 'left');
+      // Sem o nome do dispositivo na imagem: ela vai ao ar no Programa. Os nomes aparecem só na Prévia,
+      // por cima da imagem (ProgramView, mosaicNames).
     });
   }
 

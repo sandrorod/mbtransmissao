@@ -27,6 +27,8 @@ interface PreviewProps {
   onSendSelected: () => void;
   onSendAll: () => void;
   onExpand?: () => void;
+  /** Nomes dos dispositivos do Mosaico (só a Prévia mostra). */
+  mosaicNames?: string[];
 }
 
 const NO_HUD: ProgramHud = { quality: false, viewers: false, chat: false };
@@ -66,6 +68,7 @@ export function PreviewPanel(props: PreviewProps) {
             sources={sources}
             pages={props.pages}
             mediaStyles={props.mediaStyles}
+            mosaicNames={props.mosaicNames}
             selectedId={props.selectedId}
             onSelect={props.onSelect}
             onTransform={props.onTransform}

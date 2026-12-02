@@ -37,4 +37,4 @@ Fica no ar mesmo com o celular desligado. O Drive é consultado no máximo a cad
 | `/d/<id>` | vídeo (com Range). Só vídeos das pastas listadas |
 | `/saude` | verificação |
 
-Teste local: `DRIVE_FOLDER_ID=… GOOGLE_API_KEY=… PORT=8080 node server.mjs`. Testes: `npm test` (Drive falso).
+Teste local: `DRIVE_FOLDER_ID=… GOOGLE_API_KEY=… PORT=8080 node server.mjs`. Testes: `npm test` (Drive falso; o arquivo é server.check.mjs para o vitest do obs não pegar).

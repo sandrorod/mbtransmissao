@@ -1367,6 +1367,7 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     ),
     previa: (
       <PreviewPanel
+        mosaicNames={mosaicMembers.map((m) => m.name)}
         sources={previewSources}
         compositor={previewCompositor}
         pages={project.pages}

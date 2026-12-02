@@ -1,3 +1,5 @@
+import { isMosaic, MOSAIC_GRID } from '../devices/mosaic';
+import { mosaicGrid } from '../program/fit';
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import { Crop, Expand, Square, Eye, EyeOff, Hand, LocateFixed, LockKeyhole, ThumbsUp, Maximize, MessageSquare, Minimize, Shrink, Users, Wifi, ZoomIn, ZoomOut } from 'lucide-react';
 import { displayName } from '../devices/identify';
@@ -222,10 +224,12 @@ interface Props {
   onRemove?: (sourceId: string) => void;
   /** Estilo das mídias (borda, cantos, sombra, efeitos). */
   mediaStyles?: MediaStyles;
+  /** Prévia: nomes dos dispositivos do Mosaico, na ordem da grade (mostrados por cima, nunca vão ao ar). */
+  mosaicNames?: string[];
 }
 
 /** Programa: a imagem real que vai ao ar, com as alças para posicionar, redimensionar e cortar cada fonte. */
-export function ProgramView({ compositor, items, sources, pages, selectedId, onSelect, onTransform, onToggleHidden, onPageRegion, live, output, extras, hud, onHud, lockedIds, onToggleFill, onBorder, editor = false, viewOnly = false, onRemove, mediaStyles }: Props) {
+export function ProgramView({ compositor, items, sources, pages, selectedId, onSelect, onTransform, onToggleHidden, onPageRegion, live, output, extras, hud, onHud, lockedIds, onToggleFill, onBorder, editor = false, viewOnly = false, onRemove, mediaStyles, mosaicNames }: Props) {
   /** Modo "mover conteúdo": arrastar dentro do widget anda com a página, não com a moldura. */
   const [contentMode, setContentMode] = useState(false);
   /** Linhas do centro: aparecem enquanto o centro da fonte arrastada está alinhado ao centro da tela (x = linha em pé, y = deitada). */
@@ -524,6 +528,21 @@ export function ProgramView({ compositor, items, sources, pages, selectedId, onS
         >
           {centerGuide.x && <div className="center-guide" aria-hidden="true" />}
           {centerGuide.y && <div className="center-guide center-guide-y" aria-hidden="true" />}
+          {/* Prévia: nome de cada câmera do Mosaico no canto do quadro dela (a imagem do Mosaico não tem nomes). */}
+          {editor && mosaicNames && mosaicNames.length > 0 && videoItems.filter((item) => isMosaic(sourceOf(item.sourceId).device.deviceId) && !item.hidden).flatMap((item) => {
+            const rect = rectOf(item);
+            if (!rect) return [];
+            const { width, height, gap } = MOSAIC_GRID;
+            return mosaicGrid(mosaicNames.length, width, height, gap).map((cell, i) => (
+              <span
+                key={`${item.sourceId}-${i}`}
+                className="mosaic-name"
+                style={{ left: pct(rect.x + (cell.x / width) * rect.w, canvas.w), top: pct(rect.y + ((cell.y + cell.h) / height) * rect.h, canvas.h) }}
+              >
+                {mosaicNames[i]}
+              </span>
+            ));
+          })}
           {!viewOnly && videoItems.map((item) => {
             const rect = rectOf(item);
             const status = videos.current.get(item.sourceId)?.status;
@@ -541,7 +560,8 @@ export function ProgramView({ compositor, items, sources, pages, selectedId, onS
                 onPointerDown={(e) => begin(e, item, 'move')}
                 onWheel={(e) => wheel(e, item)}
               >
-                {(isSelected || lost) && <span className="layer-name">{locked && <LockKeyhole size={11} />} {displayName(sourceOf(item.sourceId).name)}{lost ? ' · sem sinal' : ''}</span>}
+                {/* Nome da fonte: só na Prévia (no Programa, só o aviso de sem sinal). */}
+                {((isSelected && editor) || lost) && <span className="layer-name">{locked && <LockKeyhole size={11} />} {displayName(sourceOf(item.sourceId).name)}{lost ? ' · sem sinal' : ''}</span>}
                 {isSelected && !locked && (['nw', 'ne', 'sw', 'se', 'l', 'r', 't', 'b'] as Handle[]).map((h) => (
                   <i key={h} className={`handle handle-${h}`} onPointerDown={(e) => begin(e, item, h)}  />
                 ))}
