@@ -1,4 +1,4 @@
-import type { LiveChatMessage, LiveExtras } from '../../src/types/studio';
+import type { LiveChannelStats, LiveChatMessage, LiveExtras } from '../../src/types/studio';
 import type { YoutubeAccount } from './youtube';
 
 /** Números da live (pessoas online e saúde do sinal): 3 unidades da cota a cada leitura. */
@@ -7,7 +7,7 @@ const STATS_EVERY_MS = 20_000;
 const CHAT_MIN_MS = 8_000;
 const CHAT_KEEP = 150;
 
-const EMPTY: LiveExtras = { available: false, title: null, url: null, status: null, viewers: null, likes: null, health: null, issues: [], chat: [], chatError: null, error: null };
+const EMPTY: LiveExtras = { available: false, title: null, url: null, status: null, viewers: null, likes: null, health: null, issues: [], chat: [], chatError: null, error: null, channels: [] };
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -25,7 +25,15 @@ export class LiveExtrasWatcher {
   private pageToken: string | null = null;
   private seen = new Set<string>();
 
-  constructor(private youtube: Pick<YoutubeAccount, 'state' | 'target' | 'liveDetails' | 'chatMessages'>, private emit: (state: LiveExtras) => void) {}
+  /**
+   * [channels]: números de cada canal do YouTube ligado na transmissão. Devolve vazio com um canal só
+   * (aí os números do canal principal já bastam e não gasta cota à toa).
+   */
+  constructor(
+    private youtube: Pick<YoutubeAccount, 'state' | 'target' | 'liveDetails' | 'chatMessages'>,
+    private emit: (state: LiveExtras) => void,
+    private channels: () => Promise<LiveChannelStats[]> = async () => [],
+  ) {}
 
   watch(opts: { stats: boolean; chat: boolean }): void {
     const wasStats = this.opts.stats || this.opts.chat;
@@ -80,6 +88,9 @@ export class LiveExtrasWatcher {
         this.chatId = d.chatId;
         this.update({ available: true, title: target.title, url: `https://www.youtube.com/watch?v=${encodeURIComponent(target.id)}`, status: d.status, viewers: d.viewers, likes: d.likes, health: d.health, issues: d.issues, error: null });
         if (newChat && this.opts.chat) void this.readChat();
+        // Mais de um canal no ar: os números de cada um (um canal que falhar fica sem números, os outros seguem).
+        const channels = await this.channels().catch(() => this.state.channels);
+        this.update({ channels });
       }
     } catch (e) {
       this.update({ error: text(e) });

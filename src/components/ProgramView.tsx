@@ -1,6 +1,6 @@
 import { isMosaic, MOSAIC_GRID } from '../devices/mosaic';
 import { mosaicGrid } from '../program/fit';
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import { Crop, Expand, Globe, Square, Eye, EyeOff, Hand, LocateFixed, LockKeyhole, ThumbsUp, Maximize, MessageSquare, Minimize, Shrink, Users, Wifi, ZoomIn, ZoomOut } from 'lucide-react';
 import { displayName } from '../devices/identify';
 import { usePooledStream } from '../devices/pool';
@@ -182,6 +182,81 @@ function BorderMenu({ border, disabled, onChange }: { border: Border | null; dis
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Pessoas online, curtidas e o globo da live. Com mais de um canal no ar, mostra a soma ou o canal escolhido:
+ * segurar (ou clique direito) num dos três abre a lista dos canais para escolher.
+ */
+function ViewersChips({ live, extras, hud, onHud }: { live: boolean; extras: LiveExtras | null; hud: ProgramHud; onHud: (hud: ProgramHud) => void }) {
+  const [menu, setMenu] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const held = useRef(false);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) setMenu(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(false); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc); };
+  }, [menu]);
+
+  const channels = extras?.channels ?? [];
+  const multi = channels.length > 1;
+  const choice = multi ? (channels.some((c) => c.id === hud.channel) ? hud.channel! : 'todos') : null;
+  const picked = choice && choice !== 'todos' ? channels.find((c) => c.id === choice)! : null;
+  const sum = (key: 'viewers' | 'likes') => (channels.every((c) => c[key] == null) ? null : channels.reduce((s, c) => s + (c[key] ?? 0), 0));
+  const viewers = !multi ? extras?.viewers ?? null : picked ? picked.viewers : sum('viewers');
+  const likes = !multi ? extras?.likes ?? null : picked ? picked.likes : sum('likes');
+  const url = picked?.url ?? extras?.url ?? null;
+  const who = !multi ? '' : picked ? ` · ${picked.title}` : ` · ${channels.length} canais`;
+
+  // Segurar meio segundo abre a escolha; o clique normal continua fazendo o de sempre (o globo abre a live).
+  const press = {
+    onPointerDown: () => { held.current = false; if (multi) timer.current = setTimeout(() => { held.current = true; setMenu(true); }, 500); },
+    onPointerUp: () => { if (timer.current) clearTimeout(timer.current); },
+    onPointerLeave: () => { if (timer.current) clearTimeout(timer.current); },
+    onContextMenu: (e: ReactMouseEvent) => { if (multi) { e.preventDefault(); setMenu(true); } },
+  };
+  const tipMulti = multi ? ' · segure para escolher o canal' : '';
+  const fmt = (n: number | null, one: string, many: string) => (live && n != null ? `${n.toLocaleString('pt-BR')} ${n === 1 ? one : many}` : `— ${many}`);
+  const choose = (channel: string) => { onHud({ ...hud, channel }); setMenu(false); };
+
+  return (
+    <span className="viewers-chips" ref={ref}>
+      <span className="hud-chip" {...press} data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? `Pessoas assistindo agora no YouTube${who} (atualiza a cada 20 s)${tipMulti}`}>
+        <Users size={13} /> {fmt(viewers, 'online', 'online')}{multi && <span className="hud-who">{picked ? picked.title : 'todos'}</span>}
+      </span>
+      <button
+        type="button"
+        className="hud-chip hud-link"
+        {...press}
+        disabled={!url}
+        aria-label="Abrir a live no YouTube"
+        data-tip={url ? `Abrir a live no YouTube${who}: ${url}${tipMulti}` : 'Escolha a live em ⚙️ Transmissão → Conta do YouTube'}
+        onClick={() => { if (held.current) { held.current = false; return; } if (url) void window.studio.openExternal(url); }}
+      >
+        <Globe size={13} />
+      </button>
+      <span className="hud-chip" {...press} data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? `Curtidas da live no YouTube${who} (atualiza a cada 20 s)${tipMulti}`}>
+        <ThumbsUp size={13} /> {fmt(likes, 'curtida', 'curtidas')}
+      </span>
+      {menu && multi && (
+        <div className="menu viewers-pop" role="menu" aria-label="Números de qual canal">
+          <span className="viewers-pop-title">Mostrar os números de</span>
+          <button type="button" role="menuitemradio" aria-checked={choice === 'todos'} className={`viewers-pop-row ${choice === 'todos' ? 'on' : ''}`} onClick={() => choose('todos')}>
+            <b>Todos os canais (soma)</b><small>{fmt(sum('viewers'), 'online', 'online')} · {fmt(sum('likes'), 'curtida', 'curtidas')}</small>
+          </button>
+          {channels.map((c) => (
+            <button key={c.id} type="button" role="menuitemradio" aria-checked={choice === c.id} className={`viewers-pop-row ${choice === c.id ? 'on' : ''}`} onClick={() => choose(c.id)}>
+              <b>{c.title}</b><small>{fmt(c.viewers, 'online', 'online')} · {fmt(c.likes, 'curtida', 'curtidas')}</small>
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }
 
@@ -483,28 +558,7 @@ export function ProgramView({ compositor, items, sources, pages, selectedId, onS
         )}
         {!editor && <span className="program-hud">
           {hud.quality && <QualityChip live={live} output={output} extras={extras} />}
-          {hud.viewers && (
-            <span className="hud-chip" data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? 'Pessoas assistindo agora no YouTube (atualiza a cada 20 s)'}>
-              <Users size={13} /> {live && extras?.viewers != null ? `${extras.viewers.toLocaleString('pt-BR')} online` : '— online'}
-            </span>
-          )}
-          {hud.viewers && (
-            <button
-              type="button"
-              className="hud-chip hud-link"
-              disabled={!extras?.url}
-              aria-label="Abrir a live no YouTube"
-              data-tip={extras?.url ? `Abrir a live no YouTube: ${extras.url}` : 'Escolha a live em ⚙️ Transmissão → Conta do YouTube'}
-              onClick={() => { if (extras?.url) void window.studio.openExternal(extras.url); }}
-            >
-              <Globe size={13} />
-            </button>
-          )}
-          {hud.viewers && (
-            <span className="hud-chip" data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? 'Curtidas da live no YouTube (atualiza a cada 20 s)'}>
-              <ThumbsUp size={13} /> {live && extras?.likes != null ? `${extras.likes.toLocaleString('pt-BR')} curtida${extras.likes === 1 ? '' : 's'}` : '— curtidas'}
-            </span>
-          )}
+          {hud.viewers && <ViewersChips live={live !== null} extras={extras} hud={hud} onHud={onHud} />}
           <span className="hud-toggles" role="group" aria-label="Indicadores do programa">
             {([
               ['quality', Wifi, 'Qualidade da conexão'],

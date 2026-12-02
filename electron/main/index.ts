@@ -1252,6 +1252,23 @@ function registerIpc(): void {
       const health = `${state.health ?? '-'}${state.issues.length ? ` (${state.issues.join('; ')})` : ''}`;
       if (state.available && health !== lastHealth) liveLog(`YouTube: sinal ${health}${state.viewers != null ? ` · ${state.viewers} assistindo` : ''}`);
       lastHealth = health;
+    }, async () => {
+      // Cada canal do YouTube ligado nos destinos: a live escolhida nele e os números dela.
+      const enabled = (await destinations!.list()).filter((d) => d.enabled && isYoutubeDestination(d.id));
+      if (enabled.length < 2) return [];
+      return Promise.all(enabled.map(async (d) => {
+        const id = accountOfDestination(d.id) ?? d.id;
+        try {
+          const account = await youtube!.get(id);
+          const title = (await account.state()).channel?.title ?? d.name;
+          const target = await account.target();
+          if (!target) return { id, title, url: null, viewers: null, likes: null };
+          const det = await account.liveDetails(target.id);
+          return { id, title, url: `https://www.youtube.com/watch?v=${encodeURIComponent(target.id)}`, viewers: det.viewers, likes: det.likes };
+        } catch {
+          return { id, title: d.name, url: null, viewers: null, likes: null };
+        }
+      }));
     });
     extras.watch({ stats: o.stats === true, chat: o.chat === true });
   });

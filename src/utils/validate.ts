@@ -356,7 +356,7 @@ export function layout(v: unknown): Layout {
 
 /** Indicadores do Programa (qualidade, pessoas online, comentários). */
 export function hudOf(v: unknown): ProgramHud {
-  return isObject(v) ? { quality: v.quality !== false, viewers: v.viewers !== false, chat: v.chat === true } : { ...DEFAULT_HUD };
+  return isObject(v) ? { quality: v.quality !== false, viewers: v.viewers !== false, chat: v.chat === true, ...(typeof v.channel === 'string' && v.channel.length <= 200 ? { channel: v.channel } : {}) } : { ...DEFAULT_HUD };
 }
 
 function windowStateOf(v: unknown): WindowState | null {

@@ -636,6 +636,18 @@ export interface LiveExtras {
   chat: LiveChatMessage[];
   chatError: string | null;
   error: string | null;
+  /** Transmitindo em mais de um canal do YouTube: os números de cada um (vazio com um canal só). */
+  channels: LiveChannelStats[];
+}
+
+/** Números de um canal do YouTube na transmissão (para escolher qual mostrar na barra do Programa). */
+export interface LiveChannelStats {
+  /** Id do canal na lista de canais do Estúdio. */
+  id: string;
+  title: string;
+  url: string | null;
+  viewers: number | null;
+  likes: number | null;
 }
 
 /** Indicadores ligados na barra do programa. */
@@ -643,6 +655,8 @@ export interface ProgramHud {
   quality: boolean;
   viewers: boolean;
   chat: boolean;
+  /** De qual canal mostrar pessoas online e curtidas com mais de um no ar: 'todos' (soma) ou o id do canal. */
+  channel?: string;
 }
 
 export const DEFAULT_HUD: ProgramHud = { quality: true, viewers: true, chat: false };
