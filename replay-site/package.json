@@ -5,5 +5,5 @@
   "description": "Página pública dos replays do Estúdio ao Vivo (lê a pasta do Google Drive)",
   "type": "module",
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node server.mjs" }
+  "scripts": { "start": "node server.mjs", "test": "node --test server.check.mjs" }
 }

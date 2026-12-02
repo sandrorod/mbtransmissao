@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { generateKeyPairSync } from 'node:crypto';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const tree = {
@@ -18,6 +19,7 @@ const tree = {
   PROJ_VAZIO_01: [],
 };
 let fake, site, base;
+const renamed = [];
 
 before(async () => {
   fake = http.createServer((req, res) => {
@@ -27,6 +29,22 @@ before(async () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ files: tree[parent] ?? [] }));
     }
+    if (u.pathname === '/token' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ access_token: 'tok', expires_in: 3600 }));
+    }
+    const m = /^\/drive\/files\/([\w-]+)$/.exec(u.pathname);
+    if (m && req.method === 'PATCH') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const { name } = JSON.parse(body);
+        renamed.push({ id: m[1], name, auth: req.headers.authorization });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: m[1], name }));
+      });
+      return;
+    }
     if (u.pathname === '/download') {
       res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': '5' });
       return res.end('VIDEO');
@@ -35,6 +53,9 @@ before(async () => {
   });
   await new Promise((r) => fake.listen(0, r));
   const f = `http://127.0.0.1:${fake.address().port}`;
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = { client_email: 'site@teste.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: f + '/token' };
+  Object.assign(process.env, { GOOGLE_SERVICE_ACCOUNT: JSON.stringify(account), EDIT_PASSWORD: 'segredo', DRIVE_EDIT_BASE: f + '/drive' });
   Object.assign(process.env, { NODE_ENV: 'test', DRIVE_FOLDER_ID: 'ROOTFOLDER01', GOOGLE_API_KEY: 'k', DRIVE_API_BASE: f + '/drive', DRIVE_DOWNLOAD_BASE: f + '/download' });
   ({ server: site } = await import('./server.mjs'));
   await new Promise((r) => site.listen(0, r));
@@ -77,4 +98,17 @@ test('páginas HTML e vídeo passam; vídeo de fora da pasta não', async () => 
   assert.equal(v.status, 200);
   assert.equal(await v.text(), 'VIDEO');
   assert.equal((await fetch(base + '/d/OUTRO_ARQUIVO_X')).status, 404);
+});
+
+const rename = (id, nome, senha) => fetch(base + '/api/renomear', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha }, body: JSON.stringify({ id, nome }) });
+
+test('renomear: senha certa muda o nome no Drive e mantém o .mp4; senha errada e vídeo de fora são recusados', async () => {
+  await get('/api/projeto?p=PROJ_FINAL_01');
+  assert.equal((await rename('VIDEO_CESTA_1', 'Cesta do Pedro', 'errada')).status, 401);
+  assert.equal(renamed.length, 0);
+  assert.equal((await rename('OUTRO_ARQUIVO_X', 'x', 'segredo')).status, 404);
+  const ok = await (await rename('VIDEO_CESTA_1', 'Cesta do Pedro / 3 pontos', 'segredo')).json();
+  assert.equal(ok.ok, true);
+  assert.deepEqual(renamed.at(-1), { id: 'VIDEO_CESTA_1', name: 'Cesta do Pedro 3 pontos.mp4', auth: 'Bearer tok' });
+  assert.equal((await get('/api/projeto?p=PROJ_FINAL_01')).edit, true);
 });

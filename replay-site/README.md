@@ -27,8 +27,25 @@ Abre na transmissão mais recente; no topo dá para escolher as anteriores. Fica
 | `/projetos` | transmissões (pastas dentro da pasta principal), mais recente primeiro |
 | `/drive?p=<id>` | pastas e vídeos de uma transmissão (sem `p`: a mais recente). A página aceita `/?p=<id>` |
 | `/d/<id>` | vídeo (com Range); `?baixar=1&nome=…` baixa. Só vídeos das pastas listadas |
+| `/renomear` | POST `{id, nome}` com o cabeçalho `X-Senha` (ver abaixo) |
 | `/saude` | verificação |
 
 O Drive é consultado no máximo a cada 10 s (cache), não a cada visitante.
 
 Teste local: `DRIVE_FOLDER_ID=… GOOGLE_API_KEY=… PORT=8080 node server.mjs`.
+
+## Renomear vídeos pelo site (opcional)
+
+O site só lê o Drive. Para o lápis ✏️ aparecer e o nome mudar no próprio Drive:
+
+1. **Google Cloud** (mesmo projeto da chave de API) › IAM e administrador › **Contas de serviço** › Criar conta de
+   serviço (qualquer nome, sem papéis). Na conta criada: **Chaves › Adicionar chave › JSON** — baixa um arquivo.
+2. **Google Drive** — na pasta principal do site: Compartilhar com o e-mail da conta de serviço
+   (`…@….iam.gserviceaccount.com`) como **Editor**.
+3. **Easypanel** — no serviço, Ambiente:
+   - `GOOGLE_SERVICE_ACCOUNT=<o conteúdo inteiro do arquivo JSON>` (ou ele em base64)
+   - `EDIT_PASSWORD=<uma senha>` — o site pede essa senha na primeira vez que alguém renomeia (fica guardada naquele navegador).
+   Depois, **Deploy**.
+
+Sem essas duas variáveis o site continua só de leitura. Renomear muda só o arquivo no Drive: o nome no app/Estúdio
+continua o antigo.

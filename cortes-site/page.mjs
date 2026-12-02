@@ -190,6 +190,7 @@ export function pageScript(config) {
   const SVG = {
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>',
     down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>',
     share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m0 0L8 8m4-4 4 4M6 12v6.5A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5V12"/></svg>',
     film: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
@@ -316,9 +317,34 @@ export function pageScript(config) {
     const shareBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Compartilhar', 'aria-label': 'Compartilhar ' + it.name }, icon('share'), el('span', { class: 'lbl' }, 'Compartilhar'));
     shareBtn.addEventListener('click', () => copyOrShare(it.name, new URL(it.download, location.href).href));
     const text = el('div', { class: 'text' }, el('span', { class: 'eyebrow' }, 'Mais recente'), el('h3', { class: 'name', title: it.file }, it.name), meta);
-    const article = el('article', { class: 'clip' }, thumb, el('div', { class: 'info' }, text, el('div', { class: 'actions' }, down, shareBtn)));
+    // Renomear (só quando o site tem a edição configurada): muda o nome no próprio Google Drive.
+    let editBtn = null;
+    if (view && view.edit) {
+      editBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Renomear', 'aria-label': 'Renomear ' + it.name }, icon('edit'), el('span', { class: 'lbl' }, 'Renomear'));
+      editBtn.addEventListener('click', () => renameVideo(it));
+    }
+    const article = el('article', { class: 'clip' }, thumb, el('div', { class: 'info' }, text, el('div', { class: 'actions' }, editBtn, down, shareBtn)));
     article._video = video;
     return article;
+  };
+  /** Pede o nome novo (e a senha de edição, guardada neste navegador depois do primeiro acerto) e renomeia no Drive. */
+  const renameVideo = async (it) => {
+    const current = String(it.file || it.name).replace(/\.(mp4|mov|m4v|webm)$/i, '');
+    const nome = prompt('Novo nome do vídeo:', current);
+    if (nome === null || !nome.trim() || nome.trim() === current) return;
+    const senha = localStorage.getItem('senha-edicao') || prompt('Senha de edição do site:');
+    if (!senha) return;
+    try {
+      const r = await fetch('/api/renomear', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha }, body: JSON.stringify({ id: it.id, nome: nome.trim() }) });
+      const b = await r.json().catch(() => ({}));
+      if (r.status === 401) { localStorage.removeItem('senha-edicao'); notify('Senha de edição errada'); return; }
+      if (!b.ok) { notify(b.error || 'Não deu para renomear'); return; }
+      localStorage.setItem('senha-edicao', senha);
+      notify('Nome alterado no Drive');
+      cards.delete(it.id);
+      shown = '';
+      refresh();
+    } catch (e) { notify('Sem conexão com o site'); }
   };
   const cardFor = (it) => {
     const sig = sigOf(it) + folder;

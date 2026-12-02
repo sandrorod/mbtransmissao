@@ -12,6 +12,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
 import { masterHtml, masterScript } from './master.mjs';
+import { checkPassword, cleanFileName, editEnabled, readJson, renameFile } from './drive-edit.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -60,6 +61,7 @@ const mediaUrl = (id) => `/d/${encodeURIComponent(id)}`;
 const downloadUrl = driveDownload;
 const video = (f) => ({
   id: f.id,
+  file: f.name,
   src: mediaUrl(f.id),
   download: downloadUrl(f.id),
   // Sem extensão e sem a data/hora que o Estúdio colocava no nome (" · 18-11-2026 23-01-49"): ela já aparece embaixo
@@ -74,6 +76,8 @@ let projectsCache = { at: 0, value: null };
 const listingCache = new Map(); // projectId -> { at, value }
 /** Vídeos que podem passar pelo servidor: só os das pastas listadas (não vira passagem para qualquer arquivo). */
 const knownVideos = new Set();
+/** Nome do arquivo de cada vídeo listado (para manter a extensão ao renomear). */
+const videoFiles = new Map();
 
 async function projects() {
   if (projectsCache.value && Date.now() - projectsCache.at < CACHE_MS) return projectsCache.value;
@@ -94,7 +98,7 @@ async function listing(projectId) {
     groups.push({ name: folder.name, videos: (await children(folder.id)).filter(isVideo).map(video) });
   }
   groups.push({ name: null, videos: top.filter(isVideo).map(video) });
-  for (const g of groups) for (const v of g.videos) knownVideos.add(v.id);
+  for (const g of groups) for (const v of g.videos) { knownVideos.add(v.id); videoFiles.set(v.id, v.file); }
   const value = { project: project.name, projectId: project.id, groups };
   listingCache.set(projectId, { at: Date.now(), value });
   return value;
@@ -191,11 +195,12 @@ async function streamVideo(req, res, url, id) {
   stream.pipe(res);
 }
 
-const server = http.createServer(async (req, res) => {
+export const server = http.createServer(async (req, res) => {
   try {
-    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
+    if (req.method === 'POST' && path === '/renomear') return void (await rename(req, res));
+    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
     if (path === '/' || path === '/index.html') {
       res.writeHead(200, {
         ...SECURITY,
@@ -238,7 +243,7 @@ const server = http.createServer(async (req, res) => {
       }
       const id = wanted && ID_RE.test(wanted) && list.some((p) => p.id === wanted) ? wanted : list[0]?.id;
       if (!id) return json(res, 200, { available: true, project: '', projectId: null, groups: [] });
-      return json(res, 200, { available: true, ...(await listing(id)) });
+      return json(res, 200, { available: true, edit: editEnabled, ...(await listing(id)) });
     }
     const m = /^\/d\/([\w-]{10,128})$/.exec(path);
     if (m) return void (await streamVideo(req, res, url, m[1]));
@@ -251,7 +256,32 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`[replay-site] na porta ${PORT}`));
+/**
+ * Renomear um replay (lápis no site): pede a senha de edição, só vale para vídeos das pastas listadas, e muda o nome
+ * no próprio Google Drive. Senha errada demora 1 s para responder.
+ */
+async function rename(req, res) {
+  if (!editEnabled) return json(res, 403, { ok: false, error: 'Este site está só de leitura (falta configurar a edição).' });
+  const body = await readJson(req).catch(() => null);
+  if (!checkPassword(req.headers['x-senha'])) {
+    await new Promise((r) => setTimeout(r, 1000));
+    return json(res, 401, { ok: false, error: 'Senha de edição errada.' });
+  }
+  const id = typeof body?.id === 'string' && ID_RE.test(body.id) ? body.id : null;
+  if (!id || !knownVideos.has(id)) return json(res, 404, { ok: false, error: 'Replay não encontrado nesta pasta.' });
+  const name = cleanFileName(body.nome, videoFiles.get(id));
+  if (!name) return json(res, 400, { ok: false, error: 'Digite um nome.' });
+  try {
+    const saved = await renameFile(id, name);
+    videoFiles.set(id, saved);
+    listingCache.clear();
+    return json(res, 200, { ok: true, name: saved });
+  } catch (e) {
+    return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+if (process.env.NODE_ENV !== 'test') server.listen(PORT, () => console.log(`[replay-site] na porta ${PORT}`));
 
 // ─── Página (visual em page.mjs, o mesmo do link Wi‑Fi do Estúdio) ───────────────────────────────────────────
 const HTML = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: true });

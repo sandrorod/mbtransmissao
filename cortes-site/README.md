@@ -35,6 +35,23 @@ Fica no ar mesmo com o celular desligado. O Drive é consultado no máximo a cad
 | `/api/projetos` | projetos com contagens por categoria, tamanho e capa |
 | `/api/projeto?p=<nome ou id>` | categorias e vídeos de um projeto |
 | `/d/<id>` | vídeo (com Range). Só vídeos das pastas listadas |
+| `/api/renomear` | POST `{id, nome}` com o cabeçalho `X-Senha` (ver abaixo) |
 | `/saude` | verificação |
 
 Teste local: `DRIVE_FOLDER_ID=… GOOGLE_API_KEY=… PORT=8080 node server.mjs`. Testes: `npm test` (Drive falso; o arquivo é server.check.mjs para o vitest do obs não pegar).
+
+## Renomear vídeos pelo site (opcional)
+
+O site só lê o Drive. Para o lápis ✏️ aparecer e o nome mudar no próprio Drive:
+
+1. **Google Cloud** (mesmo projeto da chave de API) › IAM e administrador › **Contas de serviço** › Criar conta de
+   serviço (qualquer nome, sem papéis). Na conta criada: **Chaves › Adicionar chave › JSON** — baixa um arquivo.
+2. **Google Drive** — na pasta principal do site: Compartilhar com o e-mail da conta de serviço
+   (`…@….iam.gserviceaccount.com`) como **Editor**.
+3. **Easypanel** — no serviço, Ambiente:
+   - `GOOGLE_SERVICE_ACCOUNT=<o conteúdo inteiro do arquivo JSON>` (ou ele em base64)
+   - `EDIT_PASSWORD=<uma senha>` — o site pede essa senha na primeira vez que alguém renomeia (fica guardada naquele navegador).
+   Depois, **Deploy**.
+
+Sem essas duas variáveis o site continua só de leitura. Renomear muda só o arquivo no Drive: o nome no app/Estúdio
+continua o antigo.

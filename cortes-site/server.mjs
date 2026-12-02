@@ -16,6 +16,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
+import { checkPassword, cleanFileName, editEnabled, readJson, renameFile } from './drive-edit.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -98,6 +99,8 @@ let projectsCache = { at: 0, value: null };
 const listingCache = new Map(); // projectId -> { at, value }
 /** Vídeos que podem passar pelo servidor: só os das pastas listadas (não vira passagem para qualquer arquivo). */
 const knownVideos = new Set();
+/** Nome do arquivo de cada vídeo listado (para manter a extensão ao renomear). */
+const videoFiles = new Map();
 
 async function projects(fresh = false) {
   if (!fresh && projectsCache.value && Date.now() - projectsCache.at < CACHE_MS) return projectsCache.value;
@@ -129,7 +132,7 @@ async function listing(project) {
   }
   const loose = top.filter(isVideo).map(video);
   if (loose.length) groups.push({ id: '__sem__', name: 'Fora de pasta', videos: loose });
-  for (const g of groups) for (const v of g.videos) knownVideos.add(v.id);
+  for (const g of groups) for (const v of g.videos) { knownVideos.add(v.id); videoFiles.set(v.id, v.file); }
   const value = { project: project.name, projectId: project.id, createdAt: project.createdAt, groups };
   listingCache.set(project.id, { at: Date.now(), value });
   return value;
@@ -212,14 +215,40 @@ async function streamVideo(req, res, id) {
   stream.pipe(res);
 }
 
+/**
+ * Renomear um vídeo (lápis no site): pede a senha de edição, só vale para vídeos das pastas listadas, e muda o nome
+ * no próprio Google Drive. Senha errada demora 1 s para responder (não dá para adivinhar no chute).
+ */
+async function rename(req, res) {
+  if (!editEnabled) return json(res, 403, { ok: false, error: 'Este site está só de leitura (falta configurar a edição).' });
+  const body = await readJson(req).catch(() => null);
+  if (!checkPassword(req.headers['x-senha'])) {
+    await new Promise((r) => setTimeout(r, 1000));
+    return json(res, 401, { ok: false, error: 'Senha de edição errada.' });
+  }
+  const id = typeof body?.id === 'string' && ID_RE.test(body.id) ? body.id : null;
+  if (!id || !knownVideos.has(id)) return json(res, 404, { ok: false, error: 'Vídeo não encontrado nesta pasta.' });
+  const name = cleanFileName(body.nome, videoFiles.get(id));
+  if (!name) return json(res, 400, { ok: false, error: 'Digite um nome.' });
+  try {
+    const saved = await renameFile(id, name);
+    videoFiles.set(id, saved);
+    listingCache.clear();
+    return json(res, 200, { ok: true, name: saved });
+  } catch (e) {
+    return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
 const HTML = pageHtml({ siteName: SITE_NAME });
 const SCRIPT = pageScript({ siteName: SITE_NAME });
 
 export const server = http.createServer(async (req, res) => {
   try {
-    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
+    if (req.method === 'POST' && path === '/api/renomear') return void (await rename(req, res));
+    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
     if (path === '/' || path === '/index.html' || /^\/p\/[^/]+\/?$/.test(path)) {
       res.writeHead(200, {
         ...SECURITY,
@@ -239,7 +268,7 @@ export const server = http.createServer(async (req, res) => {
       const key = (url.searchParams.get('p') ?? '').slice(0, 200);
       const project = key ? await findProject(key) : null;
       if (!project) return json(res, 200, { available: true, missing: true, project: key, groups: [] });
-      return json(res, 200, { available: true, ...(await listing(project)) });
+      return json(res, 200, { available: true, edit: editEnabled, ...(await listing(project)) });
     }
     const m = /^\/d\/([\w-]{10,128})$/.exec(path);
     if (m && ID_RE.test(m[1])) return void (await streamVideo(req, res, m[1]));
