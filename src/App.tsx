@@ -13,7 +13,7 @@ import type { MediaStyles } from './components/ProgramView';
 import { specKey } from './devices/mediaPool';
 import { useSystemDevices } from './devices/useSystemDevices';
 import { audioSpecOf, DevicesPanel, isMedia, isPage, isPhone, videoSpecOf, type DeviceEntry } from './components/DevicesPanel';
-import { ConfirmDialog, DriveDialog, AboutDialog, NewSessionDialog, SessionsDialog, HiddenDialog, LiveDialog, PhoneDialog, StopLiveDialog } from './components/Dialogs';
+import { ChannelChoiceDialog, ConfirmDialog, DriveDialog, AboutDialog, NewSessionDialog, SessionsDialog, HiddenDialog, LiveDialog, PhoneDialog, StopLiveDialog } from './components/Dialogs';
 import { versionLabel } from './version';
 import { WidgetDialog, WidgetsPanel } from './components/Widgets';
 import { MissingDevicesDialog, PermissionBar, Toasts, type Toast } from './components/Notices';
@@ -32,7 +32,7 @@ import { phoneDeviceId, phoneIdOf, phones } from './phone/phones';
 import { Compositor, fillTransform } from './program/compositor';
 import { LiveController } from './program/live';
 import { liveStore, sameLiveCore, useLiveMetrics } from './program/liveStore';
-import { DEFAULT_AUDIO, DEFAULT_LAYOUT, isYoutubeDestination, DEFAULT_VIDEO, EMPTY_PREFERENCES, OUTPUT_PRESETS, PANEL_IDS, ROLES, type AccountView, type Border, type DeviceKind, type Layout, type PanelColumn, type PanelId, type DeviceRef, type LiveExtras, type LiveStatus, type MediaAccess, type Preferences, type Project, type SceneItem, type Source, type Transform, type VideoMode, type WebPage } from './types/studio';
+import { DEFAULT_AUDIO, DEFAULT_LAYOUT, isYoutubeDestination, youtubeDestinationId, DEFAULT_VIDEO, EMPTY_PREFERENCES, OUTPUT_PRESETS, PANEL_IDS, ROLES, type AccountView, type Border, type DeviceKind, type Layout, type PanelColumn, type PanelId, type DeviceRef, type LiveExtras, type LiveStatus, type MediaAccess, type Preferences, type Project, type SceneItem, type Source, type Transform, type VideoMode, type WebPage } from './types/studio';
 import { addToScene, putOnProgram, sceneHasDevice, createProject, ensureSource, findSource, isVirtualDevice, missingDevices, newId, realDevices, refOf, removeDeviceSources, removeSource, replaceDevice, updateDeviceIds, type MissingItem } from './utils/project';
 import { validatePreferences } from './utils/validate';
 
@@ -94,6 +94,7 @@ type Dialog =
   | { t: 'phone' }
   | { t: 'widget'; page: WebPage | null }
   | { t: 'live'; start?: boolean }
+  | { t: 'canais' }
   | { t: 'hidden' }
   | { t: 'confirm'; title: string; message: string; confirm: string; run: () => void }
   | { t: 'stop' }
@@ -1013,6 +1014,13 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
    */
   const startLive = async () => {
     const list = await api().listDestinations();
+    // Mais de um canal/destino (ou canal conectado ainda sem live): pergunta em qual transmitir — um ou vários.
+    const accounts = await api().youtubeAccounts().catch(() => []);
+    const options = list.length + accounts.filter((a) => a.connected && !list.some((d) => d.id === youtubeDestinationId(a.id))).length;
+    if (options > 1 && list.length > 0) {
+      setDialog({ t: 'canais' });
+      return;
+    }
     if (!liveChosen || !list.some((d) => d.enabled)) {
       setDialog({ t: 'live', start: true });
       return;
@@ -1735,6 +1743,13 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
         />
       )}
       {dialog?.t === 'widget' && <WidgetDialog page={dialog.page} onSave={savePage} onClose={() => setDialog(null)} />}
+      {dialog?.t === 'canais' && (
+        <ChannelChoiceDialog
+          onClose={() => setDialog(null)}
+          onConfigure={() => setDialog({ t: 'live', start: true })}
+          onStart={() => { setDialog(null); setLiveChosen(true); void goLive(); }}
+        />
+      )}
       {dialog?.t === 'live' && (
         <LiveDialog
           output={prefs.output}

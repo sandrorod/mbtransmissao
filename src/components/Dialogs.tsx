@@ -1140,3 +1140,79 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
     </Modal>
   );
 }
+
+/**
+ * "Transmitir em": aparece no botão Transmitir quando há mais de um canal/destino. Marca um ou vários; a
+ * escolha liga e desliga os destinos (a mesma chave "Transmitir neste canal" das configurações) e já
+ * começa a transmissão. Canal conectado sem live escolhida aparece apagado, com o atalho para escolher.
+ */
+export function ChannelChoiceDialog({ onClose, onStart, onConfigure }: { onClose: () => void; onStart: () => void; onConfigure: () => void }) {
+  const [list, setList] = useState<Destination[] | null>(null);
+  const [accounts, setAccounts] = useState<YoutubeState[]>([]);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void Promise.all([window.studio.listDestinations(), window.studio.youtubeAccounts().catch(() => [] as YoutubeState[])]).then(([d, a]) => {
+      setList(d);
+      setAccounts(a);
+      setChosen(new Set(d.filter((x) => x.enabled).map((x) => x.id)));
+    });
+  }, []);
+  const withoutLive = accounts.filter((a) => a.connected && !list?.some((d) => d.id === youtubeDestinationId(a.id)));
+  const toggle = (id: string) => setChosen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const start = async () => {
+    if (!list) return;
+    setBusy(true);
+    setError(null);
+    try {
+      for (const d of list) {
+        const on = chosen.has(d.id);
+        if (on !== d.enabled) await window.studio.saveDestination({ id: d.id, platform: d.platform, name: d.name, server: d.server, key: '', enabled: on });
+      }
+      onStart();
+    } catch (e) {
+      setError(ipcError(e));
+      setBusy(false);
+    }
+  };
+  const label = (d: Destination) => {
+    if (d.platform !== 'youtube') return { title: d.name, sub: PLATFORMS[d.platform]?.label ?? d.platform };
+    const acc = accounts.find((a) => youtubeDestinationId(a.id) === d.id);
+    return { title: acc?.channel?.title ?? d.name, sub: acc?.channel ? d.name.replace(/^YouTube( \([^)]*\))? · /, 'Live: ') : 'YouTube' };
+  };
+  return (
+    <Modal title="Transmitir em" onClose={onClose}>
+      {!list ? <p className="hint">Carregando os canais…</p> : (
+        <div className="channel-choice">
+          <p className="modal-text">Marque um ou mais canais. A mesma imagem vai para todos ao mesmo tempo.</p>
+          {list.map((d) => {
+            const l = label(d);
+            return (
+              <label key={d.id} className={`channel-row ${chosen.has(d.id) ? 'channel-row-on' : ''}`}>
+                <input type="checkbox" checked={chosen.has(d.id)} onChange={() => toggle(d.id)} />
+                {d.platform === 'youtube' ? <MonitorPlay size={16} /> : <Radio size={16} />}
+                <span className="channel-text"><b>{l.title}</b><small>{l.sub}</small></span>
+              </label>
+            );
+          })}
+          {withoutLive.map((a) => (
+            <div key={a.id} className="channel-row channel-row-off">
+              <MonitorPlay size={16} />
+              <span className="channel-text"><b>{a.channel?.title ?? 'Canal do YouTube'}</b><small>Sem live escolhida</small></span>
+              <button type="button" className="btn btn-small" onClick={onConfigure}>Escolher live</button>
+            </div>
+          ))}
+          {error && <p className="device-error">{error}</p>}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button type="button" className="btn" onClick={onConfigure}>Destinos e lives…</button>
+        <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+        <button type="button" className="btn btn-primary" disabled={!list || chosen.size === 0 || busy} onClick={() => void start()}>
+          <Radio size={14} /> {chosen.size > 1 ? `Transmitir em ${chosen.size} canais` : 'Transmitir'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
