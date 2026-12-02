@@ -347,7 +347,8 @@ export function pageScript(config) {
     sub.textContent = [plural(all.length, 'vídeo', 'vídeos'), size(all.reduce((s, v) => s + v.bytes, 0))].filter(Boolean).join(' · ');
     const items = all.filter((it) => (folder === 'todos' || it.group === folder) && (!q || (it.name + ' ' + it.file).toLowerCase().includes(q)));
     const playingHero = heroKey && cards.get(heroKey) && !cards.get(heroKey).el._video.paused;
-    const showHero = !q && folder === 'todos' && items.length > 1;
+    // Sem destaque grande no topo: todos os vídeos do mesmo tamanho na grade.
+    const showHero = false;
     const heroItem = !showHero ? null : playingHero ? all.find((it) => it.id === heroKey) || items[0] : items[0];
     const rest = heroItem ? items.filter((it) => it.id !== heroItem.id) : items;
     const key = JSON.stringify([q, folder, view.projectId, heroItem && heroItem.id, groups.map((g) => [g.id, g.videos.length]), items.map((it) => [it.id, sigOf(it)])]);
@@ -366,7 +367,7 @@ export function pageScript(config) {
     const alive = new Set(items.map((it) => it.id));
     heroKey = heroItem ? heroItem.id : null;
     setChildren(hero, heroItem ? [cardFor(heroItem)] : []);
-    section.textContent = heroItem && rest.length ? 'Anteriores' : '';
+    section.textContent = '';
     if (all.length === 0) setChildren(list, [state('', 'film', 'Nenhum vídeo ainda', 'Os vídeos aparecem aqui assim que o app termina de enviar ao Drive.')]);
     else if (items.length === 0) setChildren(list, [state('', 'search', 'Nada encontrado', 'Tente outra palavra.')]);
     else setChildren(list, rest.map(cardFor));
