@@ -930,6 +930,8 @@ function DriveKeysBar({ configured, onImported }: { configured: boolean; onImpor
 /** Página dos replays: link secreto e QR Code para abrir a lista da pasta de replays no celular ou outro computador. */
 /** Página pública dos replays (replay-site no Easypanel, lê a pasta do Google Drive). */
 export const PUBLIC_REPLAY_URL = 'https://replay.maisbasquete.com.br';
+/** Página com todas as transmissões (replay-site/master.mjs). */
+export const PUBLIC_REPLAY_ALL_URL = `${PUBLIC_REPLAY_URL}/todas`;
 
 export function ReplayGalleryDialog({ onClose }: { onClose: () => void }) {
   const [mode, setMode] = useState<'publica' | 'local'>('publica');
@@ -937,6 +939,7 @@ export function ReplayGalleryDialog({ onClose }: { onClose: () => void }) {
   const [chosen, setChosen] = useState(0);
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
   // Link público já aponta para a transmissão atual (pasta do projeto no Drive; o Estúdio cria se ainda não existir).
   const [publicUrl, setPublicUrl] = useState<string | null>(null);
   const [publicNote, setPublicNote] = useState<string | null>(null);
@@ -971,7 +974,7 @@ export function ReplayGalleryDialog({ onClose }: { onClose: () => void }) {
         </div>
         <div className="phone-info">
           {mode === 'publica' ? (
-            <p className="modal-text">Qualquer pessoa com este link vê os replays <b>da transmissão mais recente</b> (e pode escolher as anteriores), separados pelas pastas da área Replay, para assistir e baixar. Mostra os replays <b>já enviados ao Google Drive</b> (o envio é automático depois de cada corte) e funciona mesmo com este computador desligado.</p>
+            <p className="modal-text">Qualquer pessoa com este link vê os replays <b>da transmissão mais recente</b> (e pode escolher as anteriores ou abrir <b>Todas</b>), separados pelas pastas da área Replay, para assistir e baixar. Mostra os replays <b>já enviados ao Google Drive</b> (o envio é automático depois de cada corte) e funciona mesmo com este computador desligado.</p>
           ) : (
             <p className="modal-text">Abra este link num celular ou computador <b>no mesmo Wi‑Fi</b> para ver todos os replays deste computador na hora do corte, mesmo antes de irem para o Google Drive.</p>
           )}
@@ -992,6 +995,17 @@ export function ReplayGalleryDialog({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {mode === 'publica' && publicNote && <p className="hint">{publicNote}</p>}
+          {mode === 'publica' && (
+            <div className="option-field">
+              <span className="option-label">Todas as transmissões salvas no Drive</span>
+              <div className="link-row">
+                <input className="field" readOnly value={PUBLIC_REPLAY_ALL_URL} onFocus={(e) => e.currentTarget.select()} aria-label="Link de todas as transmissões" />
+                <button type="button" className="btn btn-small" onClick={() => { void window.studio.copyText(PUBLIC_REPLAY_ALL_URL); setCopiedAll(true); setTimeout(() => setCopiedAll(false), 1500); }}><Copy size={13} /> {copiedAll ? 'Copiado' : 'Copiar'}</button>
+                <button type="button" className="btn btn-small" onClick={() => void window.studio.openExternal(PUBLIC_REPLAY_ALL_URL)}>Abrir</button>
+              </div>
+              <p className="hint">Uma página com um cartão por transmissão (pasta no Drive); tocar abre os replays dela.</p>
+            </div>
+          )}
           {mode === 'local' && (
             <>
               <p className="hint">Só quem tem este link consegue abrir a página. Na primeira vez o navegador avisa que a conexão “não é particular” (o certificado é deste computador): toque em <b>Mostrar detalhes / Avançado</b> e depois em <b>visitar o site / Continuar</b>.</p>

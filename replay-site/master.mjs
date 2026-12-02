@@ -1,0 +1,132 @@
+// Página "Todas as transmissões" (/todas) do site público dos replays: um cartão por transmissão (pasta dentro da
+// pasta principal do Drive), com capa, quantos replays tem em cada pasta da área Replay e quando foi atualizada.
+// Tocar no cartão abre a transmissão na página de sempre (/?p=<id>). Mesmo visual (CSS de page.mjs).
+import { CSS } from './page.mjs';
+
+const MASTER_CSS = `
+  .brand { text-decoration: none; color: inherit; }
+  .project { display: block; min-width: 0; text-decoration: none; color: inherit; border-radius: calc(var(--radius) + 4px); outline: none; }
+  .project .thumb { transition: transform .2s, box-shadow .2s; }
+  .project:hover .thumb, .project:focus-visible .thumb { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--accent), 0 16px 40px rgba(0,0,0,.45); }
+  .project .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); background: linear-gradient(160deg, var(--surface-2), var(--surface)); }
+  .project .empty svg { width: 40px; height: 40px; }
+  .project .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 40%, rgba(0,0,0,.65)); }
+  .project .count { position: absolute; right: 10px; bottom: 10px; z-index: 1; padding: 3px 9px; border-radius: 8px; background: rgba(0,0,0,.7); color: #fff; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .project .name { font-size: 16.5px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pill { padding: 2px 9px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pill b { color: var(--text); font-weight: 700; }
+  .pill.err { color: #fca5a5; }
+`;
+
+const LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20M5.2 4.8c3.6 3.9 3.6 10.5 0 14.4M18.8 4.8c-3.6 3.9-3.6 10.5 0 14.4"/></svg>';
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+export function masterHtml({ siteName }) {
+  return `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#09090b">
+<meta name="robots" content="noindex">
+<title>Todas as transmissões · ${esc(siteName)}</title>
+<style>${CSS}${MASTER_CSS}</style>
+</head>
+<body>
+<header class="top"><div class="top-in">
+  <a class="brand" href="/todas"><span class="mark" aria-hidden="true">${LOGO}</span><div class="brand-text"><h1>Todas as transmissões</h1><p id="sub">Carregando…</p></div></a>
+  <div class="tools">
+    <a class="all-link" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Mais recente</a>
+    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="busca" type="search" placeholder="Buscar transmissão" aria-label="Buscar transmissão" autocomplete="off"></label>
+  </div>
+</div></header>
+<main>
+  <h2 class="section-title" id="secao"></h2>
+  <section class="grid" id="lista" aria-live="polite"></section>
+</main>
+<script src="/todas.js"></script>
+</body>
+</html>`;
+}
+
+export function masterScript() {
+  return `(() => {
+  const $ = (id) => document.getElementById(id);
+  const list = $('lista'), sub = $('sub'), search = $('busca'), section = $('secao');
+  let data = null, shown = '';
+  const SVG = {
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
+  };
+  const el = (tag, attrs, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? '' : v);
+    for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+    return e;
+  };
+  const icon = (n) => { const s = document.createElement('span'); s.innerHTML = SVG[n]; return s.firstChild; };
+  const size = (b) => !b ? '' : b >= 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+  const ago = (ms) => {
+    if (!ms) return '';
+    const s = (Date.now() - ms) / 1000;
+    if (s < 45) return 'agora';
+    if (s < 3600) return 'há ' + Math.max(1, Math.round(s / 60)) + ' min';
+    if (s < 6 * 3600) return 'há ' + Math.round(s / 3600) + ' h';
+    const d = new Date(ms), today = new Date();
+    const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === today.toDateString()) return 'hoje, ' + time;
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' }).replace('.', '') + ', ' + time;
+  };
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  const state = (kind, iconName, strong, small) => el('div', { class: 'state' + (kind ? ' ' + kind : ''), style: 'grid-column: 1 / -1' }, icon(iconName), el('strong', null, strong), small ? el('span', null, small) : null);
+
+  const card = (p) => {
+    const thumb = el('div', { class: 'thumb' });
+    const empty = () => el('div', { class: 'empty' }, icon('folder'));
+    if (p.cover) {
+      const v = el('video', { preload: 'metadata', muted: true, playsinline: true, src: p.cover + '#t=0.5' });
+      v.addEventListener('error', () => v.replaceWith(empty()), { once: true });
+      thumb.append(v);
+    } else thumb.append(empty());
+    thumb.append(el('div', { class: 'shade' }), el('span', { class: 'count' }, plural(p.videos, 'replay', 'replays')));
+    if (p.latest) thumb.append(el('span', { class: 'tag tag-new' }, 'MAIS RECENTE'));
+    const pills = el('div', { class: 'pills' });
+    for (const g of p.groups) pills.append(el('span', { class: 'pill' }, el('b', null, String(g.n)), ' ' + g.name));
+    if (p.error) pills.append(el('span', { class: 'pill err' }, 'erro ao ler'));
+    const meta = el('p', { class: 'meta' }, [p.videos ? 'atualizada ' + ago(p.lastAt) : 'sem replays ainda', size(p.bytes)].filter(Boolean).join(' · '));
+    return el('a', { class: 'project', href: '/?p=' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta, pills)));
+  };
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    const all = data;
+    const items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
+    sub.textContent = plural(all.length, 'transmissão', 'transmissões') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
+    const key = JSON.stringify([q, items.map((p) => [p.id, p.videos, p.lastAt, p.cover, p.error])]);
+    if (key === shown) return;
+    shown = key;
+    section.textContent = items.length ? 'Transmissões salvas no Drive' : '';
+    if (!all.length) list.replaceChildren(state('', 'folder', 'Nenhuma transmissão ainda', 'Elas aparecem aqui quando o Estúdio envia o primeiro replay ao Drive.'));
+    else if (!items.length) list.replaceChildren(state('', 'search', 'Nada encontrado', 'Tente outro nome.'));
+    else list.replaceChildren(...items.map(card));
+  };
+  const load = async () => {
+    try {
+      const d = await fetch('/transmissoes', { cache: 'no-store' }).then((r) => r.json());
+      if (!d.available) throw new Error(d.error || 'Indisponível no momento.');
+      data = d.projects;
+      render();
+    } catch (e) {
+      if (data) return;
+      sub.textContent = 'Indisponível';
+      list.replaceChildren(state('error', 'alert', 'Não deu para carregar as transmissões', String((e && e.message) || e)));
+    }
+  };
+  list.replaceChildren(...Array.from({ length: 6 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'thumb' }), el('div', { class: 'bar' }), el('div', { class: 'bar' }))));
+  search.addEventListener('input', () => { shown = ''; if (data) render(); });
+  load();
+  setInterval(load, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+})();`;
+}

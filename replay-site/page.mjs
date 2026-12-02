@@ -10,7 +10,7 @@ const ICON = {
   logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20M5.2 4.8c3.6 3.9 3.6 10.5 0 14.4M18.8 4.8c-3.6 3.9-3.6 10.5 0 14.4"/></svg>',
 };
 
-const CSS = `
+export const CSS = `
   :root {
     color-scheme: dark;
     --bg: #09090b; --surface: #131316; --surface-2: #1a1a1f; --line: rgba(255,255,255,.07); --line-2: rgba(255,255,255,.12);
@@ -39,6 +39,9 @@ const CSS = `
   .search input::placeholder { color: var(--faint); }
   .picker { height: 40px; max-width: 240px; padding: 0 34px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center; appearance: none; -webkit-appearance: none; outline: none; cursor: pointer; }
   .picker[hidden] { display: none; }
+  .all-link { flex: none; height: 40px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--muted); font-size: 14px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: all .15s; }
+  .all-link:hover { color: var(--text); border-color: var(--line-2); }
+  .all-link svg { width: 16px; height: 16px; }
 
   main { max-width: 1240px; margin: 0 auto; padding: 22px 20px 64px; }
   .source { margin: 0 0 14px; color: var(--faint); font-size: 12.5px; }
@@ -145,6 +148,7 @@ export function pageHtml({ title, siteName, picker }) {
 <header class="top"><div class="top-in">
   <div class="brand"><span class="mark" aria-hidden="true">${ICON.logo}</span><div class="brand-text"><h1 id="titulo">${esc(title)}</h1><p id="sub">Carregando…</p></div></div>
   <div class="tools">
+    ${picker ? '<a class="all-link" href="/todas" title="Ver todas as transmissões salvas no Drive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Todas</a>' : ''}
     ${picker ? '<select id="projeto" class="picker" aria-label="Transmissão" hidden></select>' : ''}
     <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="busca" type="search" placeholder="Buscar replay" aria-label="Buscar replays" autocomplete="off"></label>
   </div>

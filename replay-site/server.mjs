@@ -11,6 +11,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
+import { masterHtml, masterScript } from './master.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -99,6 +100,36 @@ async function listing(projectId) {
   return value;
 }
 
+/** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
+async function overview() {
+  const list = await projects();
+  const out = new Array(list.length);
+  let next = 0;
+  // 4 de cada vez: rápido sem estourar a cota do Drive quando há muitas transmissões.
+  await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+    while (next < list.length) {
+      const i = next++;
+      const p = list[i];
+      try {
+        const l = await listing(p.id);
+        const all = l.groups.flatMap((g) => g.videos);
+        const newest = all.reduce((a, b) => (!a || b.createdAt > a.createdAt ? b : a), null);
+        out[i] = {
+          id: p.id, name: p.name, createdAt: p.createdAt, latest: i === 0,
+          groups: l.groups.filter((g) => g.videos.length).map((g) => ({ name: g.name ?? 'Fora de pasta', n: g.videos.length })),
+          videos: all.length,
+          bytes: all.reduce((s, v) => s + v.bytes, 0),
+          lastAt: newest ? newest.createdAt : p.createdAt,
+          cover: newest ? newest.src : null,
+        };
+      } catch (e) {
+        out[i] = { id: p.id, name: p.name, createdAt: p.createdAt, latest: i === 0, groups: [], videos: 0, bytes: 0, lastAt: p.createdAt, cover: null, error: e instanceof Error ? e.message : String(e) };
+      }
+    }
+  }));
+  return out;
+}
+
 // ─── HTTP ───────────────────────────────────────────────────────────────────────────────────────────────────
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
@@ -174,6 +205,20 @@ const server = http.createServer(async (req, res) => {
       });
       return void res.end(HTML);
     }
+    if (path === '/todas' || path === '/todas/') {
+      res.writeHead(200, {
+        ...SECURITY,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self' data:",
+      });
+      return void res.end(MASTER_HTML);
+    }
+    if (path === '/todas.js') {
+      res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      return void res.end(MASTER_SCRIPT);
+    }
+    if (path === '/transmissoes') return json(res, 200, { available: true, projects: await overview() });
     if (path === '/app.js') {
       res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return void res.end(SCRIPT);
@@ -211,3 +256,5 @@ server.listen(PORT, () => console.log(`[replay-site] na porta ${PORT}`));
 // ─── Página (visual em page.mjs, o mesmo do link Wi‑Fi do Estúdio) ───────────────────────────────────────────
 const HTML = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: true });
 const SCRIPT = pageScript({ mode: 'site', title: 'Replays', siteName: 'Mais Basquete' });
+const MASTER_HTML = masterHtml({ siteName: 'Mais Basquete' });
+const MASTER_SCRIPT = masterScript();
