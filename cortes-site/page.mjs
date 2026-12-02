@@ -223,6 +223,17 @@ export function pageScript(config) {
     if (d.toDateString() === today.toDateString()) return 'hoje, ' + time;
     return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' }).replace('.', '') + ', ' + time;
   };
+  /** "30/11/2026 19:10" */
+  const when = (ms) => {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  };
+  /** "3 cestas · 1 jogada · 1 jogo completo" (na ordem das pastas). */
+  const countsText = (counts, labels) => Object.entries(counts).filter(([, n]) => n > 0).map(([id, n]) => {
+    const label = String(labels[id] || id).toLowerCase();
+    return n + ' ' + (n === 1 ? label.replace(/s$/, '').replace(/s( |$)/, '$1') : label);
+  }).join(' · ');
   const isNew = (ms) => ms && Date.now() - ms < 10 * 60 * 1000;
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
@@ -269,11 +280,9 @@ export function pageScript(config) {
     } else thumb.append(empty());
     thumb.append(el('div', { class: 'shade' }), el('span', { class: 'count' }, plural(p.videos, 'vídeo', 'vídeos')));
     if (isNew(p.lastAt) && p.videos) thumb.append(el('span', { class: 'tag tag-new' }, 'NOVO'));
-    const pills = el('div', { class: 'pills' });
-    for (const [id, n] of Object.entries(p.counts)) if (n) pills.append(el('span', { class: 'pill' }, el('b', null, String(n)), ' ' + (p.labels[id] || id)));
-    if (p.error) pills.append(el('span', { class: 'pill err' }, 'erro ao ler'));
-    const meta = el('p', { class: 'meta' }, [p.videos ? 'atualizado ' + ago(p.lastAt) : 'sem vídeos ainda', size(p.bytes)].filter(Boolean).join(' · '));
-    return el('a', { class: 'project', href: '/p/' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta, pills)));
+    // Embaixo do nome, numa linha só: data/hora de criação e quantos vídeos de cada tipo.
+    const meta = el('p', { class: 'meta' }, [when(p.createdAt), p.videos ? countsText(p.counts, p.labels) : 'sem vídeos ainda', p.error ? 'erro ao ler' : ''].filter(Boolean).join(' · '));
+    return el('a', { class: 'project', href: '/p/' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta)));
   };
   const renderMaster = () => {
     const q = search.value.trim().toLowerCase();
@@ -311,7 +320,7 @@ export function pageScript(config) {
     if (dur(it.seconds)) thumb.append(el('span', { class: 'tag tag-dur' }, dur(it.seconds)));
     if (isNew(it.createdAt)) thumb.append(el('span', { class: 'tag tag-new' }, 'NOVO'));
     if (folder === 'todos' && it.groupName) thumb.append(el('span', { class: 'tag tag-cat' }, it.groupName));
-    const meta = el('p', { class: 'meta' }, [ago(it.createdAt), size(it.bytes)].filter(Boolean).join(' · '));
+    const meta = el('p', { class: 'meta' }, [when(it.createdAt), size(it.bytes)].filter(Boolean).join(' · '));
     meta._item = it;
     const down = el('a', { class: 'icon-btn', href: it.download, target: '_blank', rel: 'noopener', title: 'Baixar ' + it.file, 'aria-label': 'Baixar ' + it.name }, icon('down'), el('span', { class: 'lbl' }, 'Baixar'));
     const shareBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Compartilhar', 'aria-label': 'Compartilhar ' + it.name }, icon('share'), el('span', { class: 'lbl' }, 'Compartilhar'));
@@ -319,7 +328,7 @@ export function pageScript(config) {
     const text = el('div', { class: 'text' }, el('span', { class: 'eyebrow' }, 'Mais recente'), el('h3', { class: 'name', title: it.file }, it.name), meta);
     // Renomear (só quando o site tem a edição configurada): muda o nome no próprio Google Drive.
     let editBtn = null;
-    if (view && view.edit) {
+    {
       editBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Renomear', 'aria-label': 'Renomear ' + it.name }, icon('edit'), el('span', { class: 'lbl' }, 'Renomear'));
       editBtn.addEventListener('click', () => renameVideo(it));
     }
@@ -329,6 +338,7 @@ export function pageScript(config) {
   };
   /** Pede o nome novo (e a senha de edição, guardada neste navegador depois do primeiro acerto) e renomeia no Drive. */
   const renameVideo = async (it) => {
+    if (!view || !view.edit) { notify('Renomear ainda não está ligado: falta configurar GOOGLE_SERVICE_ACCOUNT e EDIT_PASSWORD no Easypanel'); return; }
     const current = String(it.file || it.name).replace(/\.(mp4|mov|m4v|webm)$/i, '');
     const nome = prompt('Novo nome do vídeo:', current);
     if (nome === null || !nome.trim() || nome.trim() === current) return;
@@ -426,7 +436,7 @@ export function pageScript(config) {
   skeleton();
   refresh();
   setInterval(refresh, projectKey ? 15000 : 30000);
-  setInterval(() => { for (const m of document.querySelectorAll('.meta')) if (m._item) m.textContent = [ago(m._item.createdAt), size(m._item.bytes)].filter(Boolean).join(' · '); }, 30000);
+  setInterval(() => { for (const m of document.querySelectorAll('.meta')) if (m._item) m.textContent = [when(m._item.createdAt), size(m._item.bytes)].filter(Boolean).join(' · '); }, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 })();`;
 }

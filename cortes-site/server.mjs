@@ -70,13 +70,24 @@ async function children(parent, order = 'createdTime desc') {
 
 const isVideo = (f) => typeof f.mimeType === 'string' && f.mimeType.startsWith('video/');
 
-/** "CESTA_20261126_191000_2" → "Cesta · 26/11/2026 19:10:00 (2)". Nome trocado no app fica como está. */
+const STAMP = /^(JOGO_COMPLETO|CESTA|JOGADA)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_(\d+))?$/;
+
+/**
+ * "CESTA_20261126_191000_2" → "Cesta (2)". A data e a hora aparecem embaixo do nome (recordedAt), não no nome.
+ * Nome trocado no app ou no site fica como está.
+ */
 export function prettyName(file) {
   const base = file.replace(/\.(mp4|mov|m4v|webm)$/i, '');
-  const m = /^(JOGO_COMPLETO|CESTA|JOGADA)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_(\d+))?$/.exec(base);
+  const m = STAMP.exec(base);
   if (!m) return base;
   const label = { JOGO_COMPLETO: 'Jogo completo', CESTA: 'Cesta', JOGADA: 'Jogada' }[m[1]];
-  return `${label} · ${m[4]}/${m[3]}/${m[2]} ${m[5]}:${m[6]}:${m[7]}${m[8] ? ` (${m[8]})` : ''}`;
+  return `${label}${m[8] ? ` (${m[8]})` : ''}`;
+}
+
+/** Hora em que o celular gravou, pelo nome do arquivo (horário de Brasília); null se o nome foi trocado. */
+export function recordedAt(file) {
+  const m = STAMP.exec(file.replace(/\.(mp4|mov|m4v|webm)$/i, ''));
+  return m ? Date.parse(`${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}-03:00`) || null : null;
 }
 
 // Vídeos: o link público de download do Drive funciona como download, mas o Google recusa (403) quando é aberto
@@ -90,7 +101,8 @@ const video = (f) => ({
   file: f.name,
   name: prettyName(f.name),
   bytes: Number(f.size ?? 0),
-  createdAt: f.createdTime ? Date.parse(f.createdTime) : 0,
+  // Hora da gravação (do nome do arquivo) quando dá; senão, quando o arquivo chegou ao Drive.
+  createdAt: recordedAt(f.name) ?? (f.createdTime ? Date.parse(f.createdTime) : 0),
   seconds: f.videoMediaMetadata?.durationMillis ? Number(f.videoMediaMetadata.durationMillis) / 1000 : null,
 });
 

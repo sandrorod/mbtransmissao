@@ -81,7 +81,8 @@ test('página do projeto por id e pelo nome da pasta, jogo completo primeiro', a
     const d = await get('/api/projeto?p=' + encodeURIComponent(key));
     assert.equal(d.project, 'Final Sub-17');
     assert.deepEqual(d.groups.map((g) => g.name), ['Jogo completo', 'Cestas']);
-    assert.equal(d.groups[1].videos[0].name, 'Cesta · 30/11/2026 19:10:00');
+    assert.equal(d.groups[1].videos[0].name, 'Cesta');
+    assert.equal(d.groups[1].videos[0].createdAt, Date.parse('2026-11-30T19:10:00-03:00'));
   }
   assert.equal((await get('/api/projeto?p=Nao%20existe')).missing, true);
 });

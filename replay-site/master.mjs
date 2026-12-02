@@ -79,6 +79,12 @@ export function masterScript() {
     if (d.toDateString() === today.toDateString()) return 'hoje, ' + time;
     return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' }).replace('.', '') + ', ' + time;
   };
+  /** "30/11/2026 19:10" */
+  const when = (ms) => {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  };
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const state = (kind, iconName, strong, small) => el('div', { class: 'state' + (kind ? ' ' + kind : ''), style: 'grid-column: 1 / -1' }, icon(iconName), el('strong', null, strong), small ? el('span', null, small) : null);
 
@@ -92,11 +98,10 @@ export function masterScript() {
     } else thumb.append(empty());
     thumb.append(el('div', { class: 'shade' }), el('span', { class: 'count' }, plural(p.videos, 'replay', 'replays')));
     if (p.latest) thumb.append(el('span', { class: 'tag tag-new' }, 'MAIS RECENTE'));
-    const pills = el('div', { class: 'pills' });
-    for (const g of p.groups) pills.append(el('span', { class: 'pill' }, el('b', null, String(g.n)), ' ' + g.name));
-    if (p.error) pills.append(el('span', { class: 'pill err' }, 'erro ao ler'));
-    const meta = el('p', { class: 'meta' }, [p.videos ? 'atualizada ' + ago(p.lastAt) : 'sem replays ainda', size(p.bytes)].filter(Boolean).join(' · '));
-    return el('a', { class: 'project', href: '/?p=' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta, pills)));
+    // Embaixo do nome, numa linha só: data/hora de criação e quantos replays tem em cada pasta.
+    const counts = p.groups.map((g) => g.n + ' ' + g.name.toLowerCase()).join(' · ');
+    const meta = el('p', { class: 'meta' }, [when(p.createdAt), p.videos ? counts : 'sem replays ainda', p.error ? 'erro ao ler' : ''].filter(Boolean).join(' · '));
+    return el('a', { class: 'project', href: '/?p=' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta)));
   };
   const render = () => {
     const q = search.value.trim().toLowerCase();

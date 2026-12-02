@@ -215,8 +215,15 @@ export function pageScript(config) {
     if (d.toDateString() === today.toDateString()) return 'hoje, ' + time;
     return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '') + ', ' + time;
   };
+  /** "30/11/2026 19:10" */
+  const when = (ms) => {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  };
   const isNew = (ms) => ms && Date.now() - ms < 10 * 60 * 1000;
-  const metaText = (it) => [ago(it.createdAt), it.cut ? 'cortado' : '', size(it.bytes)].filter(Boolean).join(' · ');
+  // Embaixo do nome: data e hora em que o replay foi criado.
+  const metaText = (it) => [when(it.createdAt), it.cut ? 'cortado' : '', size(it.bytes)].filter(Boolean).join(' · ');
   const sigOf = (it) => JSON.stringify([it.name, it.src, it.download, it.note, it.seconds, it.bytes, it.cut]);
 
   let toastTimer = null;
@@ -263,7 +270,7 @@ export function pageScript(config) {
     const text = el('div', { class: 'text' }, el('span', { class: 'eyebrow' }, 'Último replay'), el('h3', { class: 'name', title: it.name }, it.name), meta, it.note ? el('p', { class: 'note' }, it.note) : null);
     // Renomear (site público com a edição configurada): muda o nome no próprio Google Drive.
     let editBtn = null;
-    if (CFG.mode === 'site' && view && view.edit && it.file) {
+    if (CFG.mode === 'site' && it.file) {
       editBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Renomear', 'aria-label': 'Renomear ' + it.name }, icon('edit'), el('span', { class: 'lbl' }, 'Renomear'));
       editBtn.addEventListener('click', () => renameVideo(it));
     }
@@ -273,6 +280,7 @@ export function pageScript(config) {
   };
   /** Pede o nome novo (e a senha de edição, guardada neste navegador depois do primeiro acerto) e renomeia no Drive. */
   const renameVideo = async (it) => {
+    if (!view || !view.edit) { notify('Renomear ainda não está ligado: falta configurar GOOGLE_SERVICE_ACCOUNT e EDIT_PASSWORD no Easypanel'); return; }
     const current = String(it.file || it.name).replace(/\.(mp4|mov|m4v|webm)$/i, '');
     const nome = prompt('Novo nome do replay:', current);
     if (nome === null || !nome.trim() || nome.trim() === current) return;
