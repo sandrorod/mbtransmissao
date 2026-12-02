@@ -5,7 +5,7 @@ Google Drive escolhida no app e mostra:
 
 - **`/` — master**: todos os projetos, do mais recente para o mais antigo, com quantos vídeos de cada tipo.
 - **`/p/<projeto>` — um projeto**: vídeo mais novo em destaque, filtro Jogo completo / Cestas / Jogadas, busca,
-  assistir, **Baixar** e Compartilhar, e o botão "Abrir no Drive". `<projeto>` pode ser o nome da pasta (é assim que
+  assistir, **Baixar** e Compartilhar. `<projeto>` pode ser o nome da pasta (é assim que
   o app abre) ou o id dela.
 
 Fica no ar mesmo com o celular desligado. O Drive é consultado no máximo a cada 15 s (cache), não a cada visitante.

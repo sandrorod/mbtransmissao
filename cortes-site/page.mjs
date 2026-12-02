@@ -159,7 +159,6 @@ export function pageHtml({ siteName }) {
   <a class="brand" href="/" id="marca"><span class="mark" aria-hidden="true">${ICON.logo}</span><div class="brand-text"><h1 id="titulo">${esc(siteName)}</h1><p id="sub">Carregando…</p></div></a>
   <div class="tools">
     <a class="btn" id="voltar" href="/" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Todos os projetos</a>
-    <a class="btn" id="drive" target="_blank" rel="noopener" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Abrir no Drive</a>
     <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="busca" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off"></label>
   </div>
 </div></header>
@@ -181,7 +180,7 @@ export function pageScript(config) {
   const CFG = ${JSON.stringify(config)};
   const $ = (id) => document.getElementById(id);
   const list = $('lista'), hero = $('destaque'), chips = $('pastas'), section = $('secao'), sub = $('sub'), title = $('titulo'), search = $('busca'), toast = $('aviso');
-  const back = $('voltar'), driveBtn = $('drive');
+  const back = $('voltar');
   const pm = /^\\/p\\/([^/]+)\\/?$/.exec(location.pathname);
   const projectKey = pm ? decodeURIComponent(pm[1]) : null;
   let view = null, shown = '', folder = 'todos', heroKey = null, firstLoad = true;
@@ -346,8 +345,6 @@ export function pageScript(config) {
     title.textContent = view.project;
     document.title = view.project + ' · ' + CFG.siteName;
     sub.textContent = [plural(all.length, 'vídeo', 'vídeos'), size(all.reduce((s, v) => s + v.bytes, 0))].filter(Boolean).join(' · ');
-    driveBtn.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(view.projectId);
-    driveBtn.hidden = false;
     const items = all.filter((it) => (folder === 'todos' || it.group === folder) && (!q || (it.name + ' ' + it.file).toLowerCase().includes(q)));
     const playingHero = heroKey && cards.get(heroKey) && !cards.get(heroKey).el._video.paused;
     const showHero = !q && folder === 'todos' && items.length > 1;
