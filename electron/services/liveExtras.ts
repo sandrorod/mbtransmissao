@@ -7,7 +7,7 @@ const STATS_EVERY_MS = 20_000;
 const CHAT_MIN_MS = 8_000;
 const CHAT_KEEP = 150;
 
-const EMPTY: LiveExtras = { available: false, title: null, status: null, viewers: null, likes: null, health: null, issues: [], chat: [], chatError: null, error: null };
+const EMPTY: LiveExtras = { available: false, title: null, url: null, status: null, viewers: null, likes: null, health: null, issues: [], chat: [], chatError: null, error: null };
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -78,7 +78,7 @@ export class LiveExtrasWatcher {
         const d = await this.youtube.liveDetails(target.id);
         const newChat = d.chatId && d.chatId !== this.chatId;
         this.chatId = d.chatId;
-        this.update({ available: true, title: target.title, status: d.status, viewers: d.viewers, likes: d.likes, health: d.health, issues: d.issues, error: null });
+        this.update({ available: true, title: target.title, url: `https://www.youtube.com/watch?v=${encodeURIComponent(target.id)}`, status: d.status, viewers: d.viewers, likes: d.likes, health: d.health, issues: d.issues, error: null });
         if (newChat && this.opts.chat) void this.readChat();
       }
     } catch (e) {

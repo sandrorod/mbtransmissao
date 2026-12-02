@@ -1,7 +1,7 @@
 import { isMosaic, MOSAIC_GRID } from '../devices/mosaic';
 import { mosaicGrid } from '../program/fit';
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
-import { Crop, Expand, Square, Eye, EyeOff, Hand, LocateFixed, LockKeyhole, ThumbsUp, Maximize, MessageSquare, Minimize, Shrink, Users, Wifi, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crop, Expand, Globe, Square, Eye, EyeOff, Hand, LocateFixed, LockKeyhole, ThumbsUp, Maximize, MessageSquare, Minimize, Shrink, Users, Wifi, ZoomIn, ZoomOut } from 'lucide-react';
 import { displayName } from '../devices/identify';
 import { usePooledStream } from '../devices/pool';
 import { centerTransform, contentZoom, extendRegion, fillTransform, panRegion, placement, setContentZoom, snapToCenterX, snapToCenterY, toTransform, visibleArea, zoomRegion, type Compositor, type Rect } from '../program/compositor';
@@ -487,6 +487,18 @@ export function ProgramView({ compositor, items, sources, pages, selectedId, onS
             <span className="hud-chip" data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? 'Pessoas assistindo agora no YouTube (atualiza a cada 20 s)'}>
               <Users size={13} /> {live && extras?.viewers != null ? `${extras.viewers.toLocaleString('pt-BR')} online` : '— online'}
             </span>
+          )}
+          {hud.viewers && (
+            <button
+              type="button"
+              className="hud-chip hud-link"
+              disabled={!extras?.url}
+              aria-label="Abrir a live no YouTube"
+              data-tip={extras?.url ? `Abrir a live no YouTube: ${extras.url}` : 'Escolha a live em ⚙️ Transmissão → Conta do YouTube'}
+              onClick={() => { if (extras?.url) void window.studio.openExternal(extras.url); }}
+            >
+              <Globe size={13} />
+            </button>
           )}
           {hud.viewers && (
             <span className="hud-chip" data-tip={!live ? 'Aparece durante a transmissão' : extras?.error ?? 'Curtidas da live no YouTube (atualiza a cada 20 s)'}>

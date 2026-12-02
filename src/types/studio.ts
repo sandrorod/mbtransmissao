@@ -623,6 +623,8 @@ export interface LiveExtras {
   /** Sem conta do YouTube conectada ou sem live escolhida. */
   available: boolean;
   title: string | null;
+  /** Endereço da live no YouTube (https://www.youtube.com/watch?v=…); null = nenhuma live escolhida. */
+  url: string | null;
   /** Situação da live no YouTube (ready, testing, live, complete…). */
   status: string | null;
   viewers: number | null;
