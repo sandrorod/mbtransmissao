@@ -48,8 +48,10 @@ export class CameraReplay {
     const keep = new Set(this.wanted.map((c) => camKey(c.deviceId)));
     for (const [key, run] of this.running) {
       const cam = this.wanted.find((c) => camKey(c.deviceId) === key);
-      // Câmera saiu, ou a configuração dela mudou (outra captura no pool): recomeça.
-      if (!keep.has(key) || (cam && pool.get(run.poolKey)?.spec && JSON.stringify(pool.get(run.poolKey)!.spec.constraints) !== JSON.stringify(cam.spec.constraints))) this.drop(key);
+      // Câmera saiu, ou a configuração dela mudou (outra captura no pool): recomeça. Sempre com o motivo no registro
+      // (live de 29/11: câmeras saíram do replay sem deixar rastro).
+      if (!keep.has(key)) this.drop(key, live ? 'saiu do replay (desconectou, foi escondida ou teve o replay desligado)' : null);
+      else if (cam && pool.get(run.poolKey)?.spec && JSON.stringify(pool.get(run.poolKey)!.spec.constraints) !== JSON.stringify(cam.spec.constraints)) this.drop(key, 'recomeçando: a configuração da câmera mudou');
     }
     for (const cam of this.wanted) {
       const key = camKey(cam.deviceId);
@@ -84,8 +86,11 @@ export class CameraReplay {
       this.log(`replay da câmera ${run.label}: não começou (${e instanceof Error ? e.message : String(e)})`);
       return;
     }
-    if (this.running.get(key) !== run || run.track !== track) {
+    if (this.running.get(key) !== run || run.track !== track || !this.live) {
       run.starting = false;
+      // A gravação já começou do outro lado: se esta câmera saiu (ou a transmissão acabou) enquanto ela começava,
+      // o pedido de parar chegou antes e não achou nada — fecha agora, senão fica um ffmpeg gravando sozinho.
+      if (this.running.get(key) !== run || !this.live) void window.studio.replayCamStop(key).catch(() => undefined);
       return;
     }
     const h264 = /avc1|h264/i.test(mimeType);
@@ -107,6 +112,9 @@ export class CameraReplay {
       queue = queue.then(async () => window.studio.replayCamChunk(key, await blob.arrayBuffer())).catch(() => undefined);
     };
     recorder.onerror = () => this.log(`replay da câmera ${run.label}: o gravador parou`);
+    track.addEventListener('ended', () => {
+      if (run.track === track && this.running.get(key) === run) this.log(`replay da câmera ${run.label}: a câmera parou de mandar imagem — volta a gravar quando ela voltar`);
+    }, { once: true });
     run.recorder = recorder;
     run.starting = false;
     recorder.start(250);
@@ -118,9 +126,10 @@ export class CameraReplay {
     if (recorder && recorder.state !== 'inactive') recorder.stop();
   }
 
-  private drop(key: string): void {
+  private drop(key: string, reason: string | null = null): void {
     const run = this.running.get(key);
     if (!run) return;
+    if (reason) this.log(`replay da câmera ${run.label}: ${reason}`);
     this.running.delete(key);
     this.stopRecorder(run);
     pool.release(run.poolKey);

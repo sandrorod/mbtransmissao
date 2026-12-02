@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
 import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import type { DriveListing, DriveState, DriveUploadResult, DriveVideo } from '../../src/types/studio';
 import type { Vault } from './youtube';
@@ -41,6 +42,34 @@ export interface DriveDeps {
   vault: Vault;
   fetch: typeof fetch;
   openBrowser: (url: string) => Promise<void> | void;
+  /**
+   * Velocidade máxima de envio agora, em bytes/s (null = sem limite). Durante a transmissão o envio dos replays é
+   * freado: no Wi‑Fi, o Mac mandando arquivo grande disputa o ar com os celulares mandando vídeo para ele (live de
+   * 29/11: a imagem dos celulares caiu de ~9,5 para ~2,5 Mb/s exatamente nos envios ao Drive).
+   */
+  uploadLimit?: () => number | null;
+}
+
+/** Corpo do envio lido do disco aos poucos, sem passar de `bytesPerSec` (média por pedaço de 64 KB). */
+export function throttledBody(path: string, bytesPerSec: number): ReadableStream<Uint8Array> {
+  const source = createReadStream(path, { highWaterMark: 64 * 1024 });
+  const chunks = source[Symbol.asyncIterator]();
+  const started = Date.now();
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await chunks.next();
+      if (next.done) { controller.close(); return; }
+      const chunk = next.value as Buffer;
+      sent += chunk.length;
+      // Adianta no máximo o tempo que a taxa permite: espera o que faltar antes de entregar o pedaço.
+      const due = started + (sent / bytesPerSec) * 1000;
+      const wait = due - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.length));
+    },
+    cancel() { source.destroy(); },
+  });
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -331,7 +360,12 @@ export class GoogleDrive {
         if (!start.ok) throw new Error(explain(start.status, await start.json().catch(() => ({}))));
         const location = start.headers.get('location');
         if (!location?.startsWith('https://www.googleapis.com/')) throw new Error('o Google não devolveu o endereço de envio');
-        const put = await this.deps.fetch(location, { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size) }, body: await readFile(f.path) });
+        const limit = this.deps.uploadLimit?.() ?? null;
+        const put = await this.deps.fetch(location, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size) },
+          ...(limit ? { body: throttledBody(f.path, limit), duplex: 'half' } : { body: await readFile(f.path) }),
+        } as RequestInit);
         const json = await put.json().catch(() => ({})) as { id?: string; webViewLink?: string };
         if (!put.ok || !json.id) throw new Error(explain(put.status, json));
         results.push({ name: f.name, ok: true, link: json.webViewLink ?? null, error: null });

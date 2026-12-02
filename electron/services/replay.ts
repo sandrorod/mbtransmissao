@@ -92,15 +92,21 @@ export class ReplayStore {
 
   /** Gravações das câmeras (não dependem da sessão do programa: reconexões não as interrompem). */
   private cameras = new Map<string, Camera>();
+  /** Muda a cada camStop: um camStart que ainda estava preparando a pasta vê que foi cancelado e não começa. */
+  private camGen = new Map<string, number>();
 
   constructor(private bufferRoot: string, private clipsDir: string, private ffmpeg: string, private log: (line: string) => void = () => undefined, private camRoot = `${bufferRoot}-cameras`) {}
 
   /** Começa (ou recomeça) a guardar os últimos segundos de uma câmera. */
   async camStart(key: string, label: string, inputFormat: 'webm' | 'matroska', copyVideo: boolean): Promise<void> {
+    // A vez deste começo: o camStop logo abaixo avança para ela; qualquer outro camStop depois disso a muda.
+    const gen = (this.camGen.get(key) ?? 0) + 1;
     await this.camStop(key);
     const dir = join(this.camRoot, key);
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     await mkdir(dir, { recursive: true });
+    // Pediram para parar enquanto a pasta era preparada (a transmissão acabou, a câmera saiu): não começa.
+    if ((this.camGen.get(key) ?? 0) !== gen) return;
     const child = spawn(this.ffmpeg, cameraArgs(inputFormat, copyVideo, dir), { stdio: ['pipe', 'ignore', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams;
     let err = '';
     child.stderr.on('data', (c: Buffer) => { err = (err + c.toString('utf8')).slice(-400); });
@@ -124,6 +130,7 @@ export class ReplayStore {
   }
 
   async camStop(key: string): Promise<void> {
+    this.camGen.set(key, (this.camGen.get(key) ?? 0) + 1);
     const cam = this.cameras.get(key);
     if (!cam) return;
     this.cameras.delete(key);

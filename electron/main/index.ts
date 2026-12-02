@@ -225,6 +225,9 @@ async function pushNow(): Promise<void> {
   }
 }
 
+/** Teto do envio ao Drive durante a transmissão: 3 Mb/s. */
+const LIVE_DRIVE_BYTES_PER_SEC = 375_000;
+
 function makeDrive(file: string): GoogleDrive {
   return new GoogleDrive({
     file,
@@ -234,6 +237,8 @@ function makeDrive(file: string): GoogleDrive {
     },
     fetch: (...args) => fetch(...args),
     openBrowser: (url) => (url.startsWith('https://accounts.google.com/') ? shell.openExternal(url) : undefined),
+    // No ar: replays sobem a no máximo 3 Mb/s para não roubar o Wi‑Fi dos celulares (ver DriveDeps.uploadLimit).
+    uploadLimit: () => (live && live.status.state !== 'parado' ? LIVE_DRIVE_BYTES_PER_SEC : null),
   });
 }
 

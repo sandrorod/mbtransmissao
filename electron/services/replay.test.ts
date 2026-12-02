@@ -98,3 +98,20 @@ describe('replay logo depois de começar a transmissão', () => {
     await store.end();
   }, 60000);
 });
+
+describe('gravação das câmeras para o replay', () => {
+  it('parar enquanto a gravação ainda começava não deixa um ffmpeg gravando sozinho (live de 29/11)', async () => {
+    const { mkdtemp } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { ReplayStore } = await import('./replay');
+    const dir = await mkdtemp(join(tmpdir(), 'replay-cam-'));
+    const lines: string[] = [];
+    const r = new ReplayStore(join(dir, 'buf'), join(dir, 'clips'), process.execPath, (l) => lines.push(l));
+    const start = r.camStart('cabc', 'iPhone', 'webm', true);
+    await r.camStop('cabc');
+    await start;
+    expect(lines.some((l) => l.includes('gravando'))).toBe(false);
+    await r.camStopAll();
+  });
+});

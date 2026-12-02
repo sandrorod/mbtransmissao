@@ -101,3 +101,22 @@ describe('Google Drive', () => {
     await expect(destino.importPortable({ clientId: 'qualquer', clientSecret: 'x' })).rejects.toThrow(/chave do Google Drive válida/);
   });
 });
+
+describe('envio freado durante a transmissão', () => {
+  it('entrega o arquivo inteiro e respeita a taxa', async () => {
+    const { throttledBody } = await import('./googleDrive');
+    const { mkdtemp, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'drive-throttle-'));
+    const file = join(dir, 'a.bin');
+    const data = Buffer.alloc(300 * 1024, 7);
+    await writeFile(file, data);
+    const started = Date.now();
+    const got = Buffer.from(await new Response(throttledBody(file, 1_000_000)).arrayBuffer());
+    const elapsed = Date.now() - started;
+    expect(got.equals(data)).toBe(true);
+    // 300 KB a 1 MB/s: pelo menos ~250 ms (o último pedaço espera a sua vez).
+    expect(elapsed).toBeGreaterThanOrEqual(250);
+  });
+});

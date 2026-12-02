@@ -161,9 +161,16 @@ export const PHONE_PAGE_SCRIPT = `(() => {
   // Na volta: pede de novo a tela acesa e, se a câmera ou o microfone foram encerrados, abre de novo e
   // troca na mesma conexão (o Estúdio volta a receber sem reconectar).
   let hiddenAt = 0;
-  async function recoverTracks() {
-    if (!stream || removed) return;
-    const deadVideo = stream.getVideoTracks().some((t) => t.readyState === 'ended');
+  // force: reabre a câmera mesmo sem ela ter "terminado" — a do iPhone às vezes empaca mandando 1 quadro/s
+  // (live de 29/11: 20 minutos assim, com a página aberta e a rede livre).
+  let reopening = false;
+  async function recoverTracks(force) {
+    if (!stream || removed || reopening) return;
+    reopening = true;
+    try { await reopenTracks(force); } finally { reopening = false; }
+  }
+  async function reopenTracks(force) {
+    const deadVideo = force || stream.getVideoTracks().some((t) => t.readyState === 'ended');
     const deadAudio = stream.getAudioTracks().some((t) => t.readyState === 'ended');
     if (!deadVideo && !deadAudio) return;
     try {
@@ -178,12 +185,28 @@ export const PHONE_PAGE_SCRIPT = `(() => {
         if (old) { stream.removeTrack(old); old.stop(); }
         if (track.kind === 'audio') track.enabled = micOn;
         stream.addTrack(track);
+        watchTrack(track);
       }
       $('preview').srcObject = stream;
-      post({ t: 'falha', texto: 'voltou para a tela do link: câmera reaberta' });
+      post({ t: 'falha', texto: force ? 'câmera reaberta (estava mandando poucos quadros)' : 'voltou para a tela do link: câmera reaberta' });
     } catch (e) {
       status('Volte a tocar em “Compartilhar câmera”: a câmera foi fechada enquanto o celular estava em outra tela.', 'err');
     }
+  }
+  // A câmera ou o microfone terminou com a página aberta (outro app pegou a câmera, chamada): reabre na hora.
+  function watchTrack(track) {
+    track.addEventListener('ended', () => {
+      if (removed || document.visibilityState !== 'visible') return;
+      post({ t: 'falha', texto: (track.kind === 'video' ? 'a câmera' : 'o microfone') + ' foi encerrado pelo celular: reabrindo' });
+      recoverTracks(false);
+    });
+  }
+  // A própria página percebe a câmera a conta-gotas (2 relatos seguidos ≤ 2 quadros/s com a tela aberta) e reabre.
+  let slowReports = 0;
+  function checkOwnFps(fps) {
+    if (document.visibilityState !== 'visible' || !stream) { slowReports = 0; return; }
+    slowReports = fps <= 2 ? slowReports + 1 : 0;
+    if (slowReports >= 2) { slowReports = 0; recoverTracks(true); }
   }
   document.addEventListener('visibilitychange', () => {
     if (!stream || removed) return;
@@ -218,6 +241,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
     $('start').disabled = true;
     try {
       stream = await capture();
+      stream.getTracks().forEach(watchTrack);
     } catch (e) {
       status(explain(e), 'err');
       $('start').disabled = false;
@@ -417,6 +441,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
       const kbps = lastSent ? ((out.bytesSent - lastSent.bytes) * 8) / (now - lastSent.at) : 0;
       lastSent = { bytes: out.bytesSent || 0, at: now };
       const reason = out.qualityLimitationReason;
+      checkOwnFps(out.framesPerSecond || 0);
       post({ t: 'estat', dados: {
         width: out.frameWidth || 0, height: out.frameHeight || 0, fps: out.framesPerSecond || 0, kbps: Math.max(0, kbps),
         targetKbps: out.targetBitrate ? out.targetBitrate / 1000 : 0,
@@ -442,6 +467,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
       const old = stream.getVideoTracks()[0];
       if (pc) { const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video'); if (sender) await sender.replaceTrack(track); }
       stream.removeTrack(old); old.stop(); stream.addTrack(track);
+      watchTrack(track);
       $('preview').srcObject = stream;
     } catch (e) { facing = facing === 'environment' ? 'user' : 'environment'; status('Este aparelho não tem a outra câmera disponível.', 'err'); }
   }
@@ -454,6 +480,7 @@ export const PHONE_PAGE_SCRIPT = `(() => {
 
   function command(action) {
     if (action === 'trocar-camera') flip();
+    else if (action === 'reabrir-camera') recoverTracks(true);
     else if (action === 'mudo') setMic(false);
     else if (action === 'som') setMic(true);
   }

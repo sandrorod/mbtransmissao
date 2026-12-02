@@ -44,6 +44,10 @@ interface Peer {
   /** Quadros decodificados na última checagem e há quantas checagens seguidas não chega quadro novo. */
   frames: number;
   still: number;
+  /** Checagens seguidas com imagem chegando a conta-gotas (≤ 2 quadros/s): conta como imagem parada. */
+  slow: number;
+  /** Quando foi pedido por último ao celular que reabrisse a câmera (para não pedir a cada segundo). */
+  reopenAskedAt: number;
   /** Imagem parada (Wi‑Fi caiu, app do celular foi para o fundo): o master pode assumir. */
   stalled: boolean;
   /** Reserva de imagem atual (ms), travadas já contadas e desde quando não trava. */
@@ -82,8 +86,16 @@ export function nextJitterBuffer(current: number, newFreezes: number, calmMs: nu
 
 /** Checagens de 1 s sem quadro novo para a imagem contar como parada. */
 const STALL_CHECKS = 2;
+/**
+ * Imagem a conta-gotas também é imagem parada: na live de 29/11 a câmera de um celular ficou mandando 1 quadro/s
+ * por 20 minutos com a rede livre, e como sempre chegava "algum" quadro nada avisava nem o master assumia.
+ */
+const SLOW_FPS = 2;
+const SLOW_CHECKS = 4;
+/** Intervalo mínimo entre pedidos para o celular reabrir a câmera. */
+const REOPEN_EVERY_MS = 15_000;
 
-const newPeer = (id: string, name: string): Peer => ({ id, name, pc: null, stream: null, state: 'conectando', stats: null, lastBytes: null, back: null, listening: false, sent: null, frames: 0, still: 0, stalled: false, buffer: JITTER_BUFFER_MS, freezesSeen: 0, calmSince: performance.now() });
+const newPeer = (id: string, name: string): Peer => ({ id, name, pc: null, stream: null, state: 'conectando', stats: null, lastBytes: null, back: null, listening: false, sent: null, frames: 0, still: 0, slow: 0, reopenAskedAt: 0, stalled: false, buffer: JITTER_BUFFER_MS, freezesSeen: 0, calmSince: performance.now() });
 
 /**
  * Resposta com piso e partida de taxa para o vídeo do celular (parâmetros x-google-*, lidos pelo WebRTC de quem envia).
@@ -226,9 +238,10 @@ export class PhoneManager {
     return this.peers.get(phoneIdOf(deviceId))?.stalled ?? false;
   }
 
-  private setStalled(peer: Peer, stalled: boolean): void {
+  private setStalled(peer: Peer, stalled: boolean, reason?: string): void {
     if (peer.stalled === stalled) return;
     peer.stalled = stalled;
+    window.studio.liveLog(`celular ${peer.name}: ${stalled ? `imagem parada${reason ? ` (${reason})` : ''}` : 'imagem voltou'}`);
     this.emit();
   }
 
@@ -293,7 +306,7 @@ export class PhoneManager {
     let changed = false;
     for (const peer of this.peers.values()) {
       if (!peer.pc || peer.pc.connectionState !== 'connected') {
-        if (peer.pc?.connectionState === 'disconnected') this.setStalled(peer, true);
+        if (peer.pc?.connectionState === 'disconnected') this.setStalled(peer, true, 'conexão oscilou');
         continue;
       }
       const report = await peer.pc.getStats().catch(() => null);
@@ -325,7 +338,21 @@ export class PhoneManager {
       const frames = Number(v.framesDecoded ?? 0);
       peer.still = frames > peer.frames ? 0 : peer.still + 1;
       peer.frames = frames;
-      this.setStalled(peer, peer.still >= STALL_CHECKS);
+      const fpsNow = Number(v.framesPerSecond ?? 0);
+      peer.slow = frames > 0 && fpsNow <= SLOW_FPS ? peer.slow + 1 : 0;
+      const sentFps = peer.sent?.fps ?? null;
+      const phoneSide = sentFps !== null && sentFps <= SLOW_FPS;
+      this.setStalled(
+        peer,
+        peer.still >= STALL_CHECKS || peer.slow >= SLOW_CHECKS,
+        peer.still >= STALL_CHECKS ? 'nenhum quadro novo' : `chegando ${Math.round(fpsNow)} quadros/s${phoneSide ? ' — a câmera do próprio celular está mandando só isso' : ''}`,
+      );
+      // A câmera do próprio celular empacou (a rede está livre): pede para ele reabrir a câmera.
+      if (peer.slow >= SLOW_CHECKS && phoneSide && now - peer.reopenAskedAt > REOPEN_EVERY_MS) {
+        peer.reopenAskedAt = now;
+        window.studio.liveLog(`celular ${peer.name}: pedindo para reabrir a câmera (mandando ${Math.round(sentFps)} quadros/s)`);
+        void window.studio.sendToPhone(peer.id, { t: 'comando', acao: 'reabrir-camera' });
+      }
       // Reserva adaptativa: rede engasgando ganha mais folga; rede calma volta ao normal.
       const freezes = Number(v.freezeCount ?? 0);
       const fresh = Math.max(0, freezes - peer.freezesSeen);
@@ -378,7 +405,7 @@ export class PhoneManager {
     return track ? track.clone() : null;
   }
 
-  command(id: string, action: 'trocar-camera' | 'mudo' | 'som'): void {
+  command(id: string, action: 'trocar-camera' | 'mudo' | 'som' | 'reabrir-camera'): void {
     void window.studio.sendToPhone(id, { t: 'comando', acao: action });
   }
 
@@ -401,6 +428,7 @@ export class PhoneManager {
     }
     if (event.t === 'saiu') {
       const peer = this.peers.get(event.id);
+      window.studio.liveLog(`celular ${peer?.name ?? event.id}: saiu do Estúdio (fechou a página ou perdeu o link)`);
       peer?.pc?.close();
       peer?.stream?.getTracks().forEach((t) => t.stop());
       this.peers.delete(event.id);
@@ -499,9 +527,10 @@ export class PhoneManager {
         }
         else if (pc.connectionState === 'disconnected') {
           // Wi‑Fi do celular oscilou: costuma voltar sozinho, mas a imagem já está parada.
-          this.setStalled(peer, true);
+          this.setStalled(peer, true, 'conexão oscilou');
         }
         else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          window.studio.liveLog(`celular ${peer.name}: conexão ${pc.connectionState === 'failed' ? 'caiu' : 'fechada'} — sem imagem até o celular reconectar`);
           peer.state = 'sem-video';
           peer.stream?.getTracks().forEach((t) => t.stop());
           peer.stream = null;
@@ -514,6 +543,7 @@ export class PhoneManager {
       peer.back = null;
       peer.frames = 0;
       peer.still = 0;
+      peer.slow = 0;
       await pc.setRemoteDescription(data.sdp);
       // Canal de volta pedido pelo celular: mandamos o som do Programa por ele quando o celular pedir.
       if (data.retorno) {

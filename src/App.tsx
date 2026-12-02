@@ -648,8 +648,10 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
   }, [project, devices]);
 
   /**
-   * Master: quando o Programa fica sem nenhuma câmera/celular funcionando (o que estava no ar caiu, congelou ou foi
-   * tirado), o master entra na hora. A captura dele fica sempre aberta, então a troca é imediata.
+   * Master: quando o Programa fica sem nenhuma câmera/celular funcionando porque o que estava no ar FALHOU (caiu ou
+   * congelou), o master entra na hora. A captura dele fica sempre aberta, então a troca é imediata.
+   * Não entra quando o operador tira a câmera do ar (ou põe só mídia/widget): na live de 29/11 o master entrou 11
+   * vezes assim, com os celulares a 30 quadros/s, passando por cima da escolha do operador.
    */
   const masterDevice = prefs.masterDevice ? devices.find((d) => d.kind === 'videoinput' && normalizeLabel(d.label) === prefs.masterDevice) ?? null : null;
   const masterSource = masterDevice ? sourceOfDevice(masterDevice) : undefined;
@@ -673,12 +675,16 @@ export default function App({ account, onLogout }: { account: AccountView; onLog
     if (!before.key || healthyKey) return;
     // O próprio master saiu (operador tirou ou caiu): não volta sozinho.
     if (before.key.split('|').includes(prefs.masterDevice ?? '')) return;
+    // Só falha: as câmeras que estavam boas continuam na cena. Se saíram da cena, foi o operador que tirou.
+    const failed = programCams.filter((x) => before.key.split('|').includes(normalizeLabel(x.device.label)));
+    if (failed.length === 0) return;
+    const why = (x: Source) => (!findDevice(x.device, devices, 'videoinput') ? 'desconectou' : 'imagem parada');
     if (isPhone(masterDevice.deviceId) && phones.isStalled(masterDevice.deviceId)) return;
     const master = refOf(masterDevice);
     // Guarda quem caiu: quando a imagem dele voltar firme, ele volta sozinho para o Programa.
     autoCover.current = { scene: sceneId, master: master.deviceId, back: programCams.filter((x) => x.device.deviceId !== master.deviceId).map((x) => x.device) };
     setProject((p) => (p ? putOnProgram(p, sceneId, [master], devicesRef.current, (r) => r.deviceId !== master.deviceId && isOverlayRef(r)) : p));
-    window.studio.liveLog(`master assumiu o Programa: ${displayName(masterDevice.label)}`);
+    window.studio.liveLog(`master assumiu o Programa: ${displayName(masterDevice.label)} · falhou: ${failed.map((x) => `${displayName(x.device.label)} (${why(x)})`).join(', ')}`);
     notify({ tone: 'warn', icon: 'alert', title: `${displayName(masterDevice.label)} assumiu o Programa`, text: 'O Programa ficou sem câmera; o dispositivo master entrou no lugar.' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [healthyKey, activeScene?.id, masterDevice?.deviceId]);
