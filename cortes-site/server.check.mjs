@@ -72,7 +72,8 @@ test('master lista os projetos com contagens, mais recente primeiro', async () =
   const final = d.projects[0];
   assert.equal(final.videos, 2);
   assert.deepEqual(final.counts, { JOGO_COMPLETO: 1, CESTAS: 1 });
-  assert.equal(final.cover.id, 'VIDEO_JOGO_01');
+  // Capa = o vídeo gravado por último (a cesta das 19:10, depois do jogo das 18:00).
+  assert.equal(final.cover.id, 'VIDEO_CESTA_1');
   assert.equal(d.projects[1].videos, 0);
 });
 
