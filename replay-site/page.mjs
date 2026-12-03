@@ -66,6 +66,8 @@ export const CSS = `
 
   .thumb { position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden; background: #000; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0,0,0,.35); }
   .thumb video, .thumb iframe { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border: 0; background: #000; }
+  .thumb img.poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+  .thumb.playing img.poster { display: none; }
   .thumb.playing video { object-fit: contain; }
   .play { position: absolute; inset: 0; display: grid; place-items: center; border: 0; padding: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,.55)); cursor: pointer; transition: background .2s; }
   .play i { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.16); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); transition: transform .2s, background .2s; }
@@ -245,9 +247,21 @@ export function pageScript(config) {
   /** Player oficial do Drive (site público): quando o vídeo não abre pelo servidor. */
   const drivePlayer = (it) => el('iframe', { src: 'https://drive.google.com/file/d/' + encodeURIComponent(it.key) + '/preview', allow: 'autoplay; fullscreen', allowfullscreen: true, loading: 'lazy', title: it.name });
 
+
+  // Prévia: a miniatura que o próprio Google Drive gera (~60 KB, chega em menos de 1 s), em vez de abrir o vídeo
+  // (cada prévia baixava o começo do MP4 pelo servidor: segundos por cartão, todos ao mesmo tempo). O vídeo só
+  // carrega ao tocar. Vídeo recém-enviado ainda sem miniatura: volta a mostrar o 1º quadro do próprio vídeo.
+  const THUMB = (id) => 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(id) + '=w480-h270';
+  const poster = (id, onFail) => {
+    const img = el('img', { class: 'poster', alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: THUMB(id) });
+    img.addEventListener('error', () => { img.remove(); onFail(); }, { once: true });
+    return img;
+  };
   const card = (it) => {
-    const video = el('video', { preload: 'metadata', playsinline: true, src: it.src });
+    const site = CFG.mode === 'site' && it.key;
+    const video = el('video', { preload: site ? 'none' : 'metadata', playsinline: true, src: it.src });
     const thumb = el('div', { class: 'thumb' }, video);
+    if (site) thumb.append(poster(it.key, () => { video.preload = 'metadata'; video.load(); }));
     const playBtn = el('button', { type: 'button', class: 'play', 'aria-label': 'Assistir ' + it.name }, el('i', null, icon('play')));
     const start = () => {
       thumb.classList.add('playing');

@@ -266,7 +266,7 @@ export const server = http.createServer(async (req, res) => {
         ...SECURITY,
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; frame-src https://drive.google.com; img-src 'self' data:",
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; frame-src https://drive.google.com; img-src 'self' data: https://lh3.googleusercontent.com https://*.googleusercontent.com",
       });
       return void res.end(HTML);
     }

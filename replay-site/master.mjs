@@ -92,9 +92,18 @@ export function masterScript() {
     const thumb = el('div', { class: 'thumb' });
     const empty = () => el('div', { class: 'empty' }, icon('folder'));
     if (p.cover) {
-      const v = el('video', { preload: 'metadata', muted: true, playsinline: true, src: p.cover + '#t=0.5' });
-      v.addEventListener('error', () => v.replaceWith(empty()), { once: true });
-      thumb.append(v);
+      // Capa = miniatura do Drive (rápida); sem miniatura ainda, o 1º quadro do vídeo; senão, o ícone da pasta.
+      const id = decodeURIComponent(String(p.cover).split('/d/')[1] || '');
+      const video = () => {
+        const v = el('video', { preload: 'metadata', muted: true, playsinline: true, src: p.cover + '#t=0.5' });
+        v.addEventListener('error', () => v.replaceWith(empty()), { once: true });
+        thumb.prepend(v);
+      };
+      if (id) {
+        const img = el('img', { class: 'poster', alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(id) + '=w480-h270' });
+        img.addEventListener('error', () => { img.remove(); video(); }, { once: true });
+        thumb.append(img);
+      } else video();
     } else thumb.append(empty());
     thumb.append(el('div', { class: 'shade' }), el('span', { class: 'count' }, plural(p.videos, 'replay', 'replays')));
     if (p.latest) thumb.append(el('span', { class: 'tag tag-new' }, 'MAIS RECENTE'));
