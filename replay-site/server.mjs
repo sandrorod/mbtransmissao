@@ -208,7 +208,9 @@ export const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-store',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; frame-src https://drive.google.com; img-src 'self' data: https://lh3.googleusercontent.com https://*.googleusercontent.com",
       });
-      return void res.end(HTML);
+      // Link de UMA transmissão (/?p=<id>): só ela, sem o botão Todas nem a escolha de outras transmissões
+      const single = url.searchParams.has('p') || url.searchParams.has('projeto');
+      return void res.end(single ? HTML_SINGLE : HTML);
     }
     if (path === '/todas' || path === '/todas/') {
       res.writeHead(200, {
@@ -285,6 +287,7 @@ if (process.env.NODE_ENV !== 'test') server.listen(PORT, () => console.log(`[rep
 
 // ─── Página (visual em page.mjs, o mesmo do link Wi‑Fi do Estúdio) ───────────────────────────────────────────
 const HTML = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: true });
+const HTML_SINGLE = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: false });
 const SCRIPT = pageScript({ mode: 'site', title: 'Replays', siteName: 'Mais Basquete' });
 const MASTER_HTML = masterHtml({ siteName: 'Mais Basquete' });
 const MASTER_SCRIPT = masterScript();
