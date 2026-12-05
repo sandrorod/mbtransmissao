@@ -102,12 +102,10 @@ test('/todas: só com senha, lista as subpastas e não o projeto', async () => {
   assert.equal(d.projects[0].videos, 2);
 });
 
-test('renomeia replay com a senha certa e mantém o .mp4', async () => {
-  assert.equal((await rename('VID_LANCE_001', 'Bola de 3', 'errada')).status, 401);
-  assert.equal((await rename('NAO_LISTADO_1', 'x', 'segredo')).status, 404);
-  const ok = await (await rename('VID_LANCE_001', 'Bola de 3 do Pedro', 'segredo')).json();
-  assert.equal(ok.ok, true);
-  assert.deepEqual(renamed.at(-1), { id: 'VID_LANCE_001', name: 'Bola de 3 do Pedro.mp4' });
+test('quem vem pelo link não altera nada: só Baixar, e renomear replay não existe mais', async () => {
+  const js = await get('/app.js').then((r) => r.text());
+  assert.ok(!js.includes("'Renomear'") && !js.includes('/renomear'), 'sem Renomear na página do link');
+  assert.equal((await rename('VID_LANCE_001', 'Bola de 3', 'segredo')).status, 405);
 });
 
 test('renomear e excluir pasta: só com senha; sem lixeira, a pasta some do site', async () => {

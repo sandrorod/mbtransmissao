@@ -14,7 +14,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
 import { masterHtml, masterScript } from './master.mjs';
-import { adminEnabled, checkAdmin, checkPassword, cleanFileName, editEnabled, readJson, renameFile, trashFile } from './drive-edit.mjs';
+import { adminEnabled, checkAdmin, cleanFileName, editEnabled, readJson, renameFile, trashFile } from './drive-edit.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -223,7 +223,6 @@ export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
-    if (req.method === 'POST' && path === '/renomear') return void (await rename(req, res));
     if (req.method === 'POST' && path === '/pasta/renomear') return void (await folderAction(req, res, 'renomear'));
     if (req.method === 'POST' && path === '/pasta/excluir') return void (await folderAction(req, res, 'excluir'));
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
@@ -289,31 +288,6 @@ export const server = http.createServer(async (req, res) => {
     json(res, 200, { available: false, error: e instanceof Error ? e.message : String(e) });
   }
 });
-
-/**
- * Renomear um replay (lápis no site): pede a senha de edição, só vale para vídeos das pastas listadas, e muda o nome
- * no próprio Google Drive. Senha errada demora 1 s para responder.
- */
-async function rename(req, res) {
-  if (!editEnabled) return json(res, 403, { ok: false, error: 'Este site está só de leitura (falta configurar a edição).' });
-  const body = await readJson(req).catch(() => null);
-  if (!checkPassword(req.headers['x-senha'])) {
-    await new Promise((r) => setTimeout(r, 1000));
-    return json(res, 401, { ok: false, error: 'Senha de edição errada.' });
-  }
-  const id = typeof body?.id === 'string' && ID_RE.test(body.id) ? body.id : null;
-  if (!id || !knownVideos.has(id)) return json(res, 404, { ok: false, error: 'Replay não encontrado nesta pasta.' });
-  const name = cleanFileName(body.nome, videoFiles.get(id));
-  if (!name) return json(res, 400, { ok: false, error: 'Digite um nome.' });
-  try {
-    const saved = await renameFile(id, name);
-    videoFiles.set(id, saved);
-    listingCache.clear();
-    return json(res, 200, { ok: true, name: saved });
-  } catch (e) {
-    return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
-  }
-}
 
 /**
  * Ações da página /todas numa pasta: renomear ou excluir. Pedem a senha da página e só valem para pastas listadas.

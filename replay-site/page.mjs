@@ -282,35 +282,12 @@ export function pageScript(config) {
     const shareBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Compartilhar', 'aria-label': 'Compartilhar ' + it.name }, icon('share'), el('span', { class: 'lbl' }, 'Compartilhar'));
     shareBtn.addEventListener('click', () => share(it));
     const text = el('div', { class: 'text' }, el('span', { class: 'eyebrow' }, 'Último replay'), el('h3', { class: 'name', title: it.name }, it.name), meta, it.note ? el('p', { class: 'note' }, it.note) : null);
-    // Renomear (site público com a edição configurada): muda o nome no próprio Google Drive.
-    let editBtn = null;
-    if (CFG.mode === 'site' && it.file) {
-      editBtn = el('button', { type: 'button', class: 'icon-btn', title: 'Renomear', 'aria-label': 'Renomear ' + it.name }, icon('edit'), el('span', { class: 'lbl' }, 'Renomear'));
-      editBtn.addEventListener('click', () => renameVideo(it));
-    }
-    const article = el('article', { class: 'clip' }, thumb, el('div', { class: 'info' }, text, el('div', { class: 'actions' }, editBtn, down, shareBtn)));
+    // Site público (quem abre pelo link da pasta): só Baixar — não altera nada, nem compartilha por aqui.
+    // Renomear e excluir ficam só na página /todas, com senha.
+    const actions = CFG.mode === 'site' ? [down] : [down, shareBtn];
+    const article = el('article', { class: 'clip' }, thumb, el('div', { class: 'info' }, text, el('div', { class: 'actions' }, ...actions)));
     article._video = video;
     return article;
-  };
-  /** Pede o nome novo (e a senha de edição, guardada neste navegador depois do primeiro acerto) e renomeia no Drive. */
-  const renameVideo = async (it) => {
-    if (!view || !view.edit) { notify('Renomear ainda não está ligado: falta configurar GOOGLE_SERVICE_ACCOUNT e EDIT_PASSWORD no Easypanel'); return; }
-    const current = String(it.file || it.name).replace(/\.(mp4|mov|m4v|webm)$/i, '');
-    const nome = prompt('Novo nome do replay:', current);
-    if (nome === null || !nome.trim() || nome.trim() === current) return;
-    const senha = localStorage.getItem('senha-edicao') || prompt('Senha de edição do site:');
-    if (!senha) return;
-    try {
-      const r = await fetch('/renomear', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha }, body: JSON.stringify({ id: it.key, nome: nome.trim() }) });
-      const b = await r.json().catch(() => ({}));
-      if (r.status === 401) { localStorage.removeItem('senha-edicao'); notify('Senha de edição errada'); return; }
-      if (!b.ok) { notify(b.error || 'Não deu para renomear'); return; }
-      localStorage.setItem('senha-edicao', senha);
-      notify('Nome alterado no Drive');
-      cards.delete(it.key);
-      shown = '';
-      refresh();
-    } catch (e) { notify('Sem conexão com o site'); }
   };
   const cardFor = (it) => {
     const sig = sigOf(it);
