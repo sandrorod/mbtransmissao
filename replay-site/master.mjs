@@ -1,6 +1,6 @@
-// Página "Todas as transmissões" (/todas) do site público dos replays: um cartão por transmissão (pasta dentro da
-// pasta principal do Drive), com capa, quantos replays tem em cada pasta da área Replay e quando foi atualizada.
-// Tocar no cartão abre a transmissão na página de sempre (/?p=<id>). Mesmo visual (CSS de page.mjs).
+// Página "Todas as pastas" (/todas) do site dos replays, protegida por senha: um cartão por pasta (as subpastas de
+// cada projeto do Drive), com capa e quantos replays tem. O ⋮ de cada cartão copia o link da pasta, renomeia ou
+// exclui — só aqui; quem abre o link da pasta (/?p=<id>) só assiste. Mesmo visual (CSS de page.mjs).
 import { CSS } from './page.mjs';
 
 const MASTER_CSS = `
@@ -17,6 +17,20 @@ const MASTER_CSS = `
   .pill { padding: 2px 9px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .pill b { color: var(--text); font-weight: 700; }
   .pill.err { color: #fca5a5; }
+  .card-wrap { position: relative; min-width: 0; }
+  .dots { position: absolute; top: 8px; right: 8px; z-index: 3; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 10px; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
+  .dots svg { width: 20px; height: 20px; }
+  .dots:hover, .dots[aria-expanded="true"] { background: var(--accent); }
+  .menu { position: absolute; top: 46px; right: 8px; z-index: 4; min-width: 190px; padding: 6px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 16px 40px rgba(0,0,0,.5); display: flex; flex-direction: column; }
+  .menu[hidden] { display: none; }
+  .menu button { all: unset; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+  .menu button:hover, .menu button:focus-visible { background: var(--surface-2); }
+  .menu .danger { color: #fca5a5; }
+  .login { grid-column: 1 / -1; max-width: 360px; margin: 40px auto; display: flex; flex-direction: column; gap: 10px; text-align: center; }
+  .login input { height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
+  .login button { height: 44px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+  .login .err { color: #fca5a5; font-size: 13px; min-height: 1em; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10; padding: 10px 16px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 12px 30px rgba(0,0,0,.5); font-size: 14px; }
 `;
 
 const LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20M5.2 4.8c3.6 3.9 3.6 10.5 0 14.4M18.8 4.8c-3.6 3.9-3.6 10.5 0 14.4"/></svg>';
@@ -30,15 +44,14 @@ export function masterHtml({ siteName }) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#09090b">
 <meta name="robots" content="noindex">
-<title>Todas as transmissões · ${esc(siteName)}</title>
+<title>Todas as pastas · ${esc(siteName)}</title>
 <style>${CSS}${MASTER_CSS}</style>
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <a class="brand" href="/todas"><span class="mark" aria-hidden="true">${LOGO}</span><div class="brand-text"><h1>Todas as transmissões</h1><p id="sub">Carregando…</p></div></a>
+  <a class="brand" href="/todas"><span class="mark" aria-hidden="true">${LOGO}</span><div class="brand-text"><h1>Todas as pastas</h1><p id="sub">Carregando…</p></div></a>
   <div class="tools">
-    <a class="all-link" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Mais recente</a>
-    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="busca" type="search" placeholder="Buscar transmissão" aria-label="Buscar transmissão" autocomplete="off"></label>
+    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="busca" type="search" placeholder="Buscar pasta" aria-label="Buscar pasta" autocomplete="off"></label>
   </div>
 </div></header>
 <main>
@@ -58,6 +71,7 @@ export function masterScript() {
   const SVG = {
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    dots: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
     alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
   };
   const el = (tag, attrs, ...kids) => {
@@ -110,24 +124,99 @@ export function masterScript() {
     // Embaixo do nome, numa linha só: data/hora de criação e quantos replays tem em cada pasta.
     const counts = p.groups.map((g) => g.n + ' ' + g.name.toLowerCase()).join(' · ');
     const meta = el('p', { class: 'meta' }, [when(p.createdAt), p.videos ? counts : 'sem replays ainda', p.error ? 'erro ao ler' : ''].filter(Boolean).join(' · '));
-    return el('a', { class: 'project', href: '/?p=' + encodeURIComponent(p.id), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta)));
+    const link = el('a', { class: 'project', href: linkOf(p), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta)));
+    // ⋮: copiar link, renomear e excluir — só nesta página (quem abre o link da pasta só assiste)
+    const dots = el('button', { type: 'button', class: 'dots', 'aria-label': 'Opções de ' + p.name, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('dots'));
+    const item = (label, fn, cls) => { const b = el('button', { type: 'button', role: 'menuitem', class: cls || null }, label); b.addEventListener('click', (e) => { e.preventDefault(); closeMenus(); fn(); }); return b; };
+    const menu = el('div', { class: 'menu', role: 'menu', hidden: true },
+      item('Copiar link da pasta', () => copyLink(p)),
+      item('Renomear pasta', () => renameFolder(p)),
+      item('Excluir pasta e conteúdo', () => deleteFolder(p), 'danger'));
+    dots.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const open = menu.hidden;
+      closeMenus();
+      menu.hidden = !open; dots.setAttribute('aria-expanded', String(open));
+    });
+    return el('div', { class: 'card-wrap' }, link, dots, menu);
+  };
+  const closeMenus = () => {
+    for (const m of document.querySelectorAll('.menu')) m.hidden = true;
+    for (const d of document.querySelectorAll('.dots')) d.setAttribute('aria-expanded', 'false');
+  };
+  document.addEventListener('click', closeMenus);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+  const linkOf = (p) => location.origin + '/?p=' + encodeURIComponent(p.id);
+  let toastTimer = 0;
+  const toast = (text) => {
+    let t = document.querySelector('.toast');
+    if (!t) { t = el('div', { class: 'toast', role: 'status' }); document.body.append(t); }
+    t.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.remove(), 3500);
+  };
+  const copyLink = async (p) => {
+    const url = linkOf(p);
+    try { await navigator.clipboard.writeText(url); toast('Link copiado: ' + p.name); }
+    catch { window.prompt('Copie o link da pasta:', url); }
+  };
+  // Senha da página: pedida uma vez e guardada neste navegador
+  const KEY = 'replays-senha-todas';
+  const senha = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
+  const post = async (path, body) => {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha() }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({ ok: false, error: 'Resposta inválida do site.' }));
+    if (d.senha) { askPassword('Senha errada. Digite de novo.'); throw new Error(d.error); }
+    if (!d.ok) throw new Error(d.error || 'Não deu certo.');
+    return d;
+  };
+  const renameFolder = async (p) => {
+    const nome = window.prompt('Novo nome da pasta:', p.name);
+    if (nome === null || !nome.trim() || nome.trim() === p.name) return;
+    try { await post('/pasta/renomear', { id: p.id, nome: nome.trim() }); toast('Pasta renomeada'); shown = ''; load(); }
+    catch (e) { toast(String((e && e.message) || e)); }
+  };
+  const deleteFolder = async (p) => {
+    if (!window.confirm('Excluir a pasta "' + p.name + '" e todos os ' + plural(p.videos, 'replay', 'replays') + ' dela?\\n\\nO link desta pasta para de funcionar.')) return;
+    try {
+      const d = await post('/pasta/excluir', { id: p.id });
+      toast(d.trashed ? 'Pasta enviada para a lixeira do Drive' : 'Pasta excluída do site (no Drive ela ficou como "[excluída] ' + p.name + '"; apague lá quando quiser)');
+      shown = ''; load();
+    } catch (e) { toast(String((e && e.message) || e)); }
+  };
+  const askPassword = (msg) => {
+    const input = el('input', { type: 'password', placeholder: 'Senha', autocomplete: 'current-password', 'aria-label': 'Senha' });
+    const err = el('p', { class: 'err' }, msg || '');
+    const form = el('form', { class: 'login' }, el('strong', null, 'Página restrita'), el('span', null, 'Digite a senha para ver todas as pastas.'), input, el('button', { type: 'submit' }, 'Entrar'), err);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      try { localStorage.setItem(KEY, input.value); } catch { /* sem armazenamento: vale até recarregar */ }
+      data = null; shown = '';
+      load();
+    });
+    sub.textContent = 'Restrita';
+    section.textContent = '';
+    list.replaceChildren(form);
+    input.focus();
   };
   const render = () => {
     const q = search.value.trim().toLowerCase();
     const all = data;
     const items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
-    sub.textContent = plural(all.length, 'transmissão', 'transmissões') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
+    sub.textContent = plural(all.length, 'pasta', 'pastas') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
     const key = JSON.stringify([q, items.map((p) => [p.id, p.videos, p.lastAt, p.cover, p.error])]);
     if (key === shown) return;
     shown = key;
-    section.textContent = items.length ? 'Transmissões salvas no Drive' : '';
-    if (!all.length) list.replaceChildren(state('', 'folder', 'Nenhuma transmissão ainda', 'Elas aparecem aqui quando o Estúdio envia o primeiro replay ao Drive.'));
+    section.textContent = items.length ? 'Pastas salvas no Drive' : '';
+    if (!all.length) list.replaceChildren(state('', 'folder', 'Nenhuma pasta ainda', 'As pastas aparecem aqui quando há replays no Drive.'));
     else if (!items.length) list.replaceChildren(state('', 'search', 'Nada encontrado', 'Tente outro nome.'));
     else list.replaceChildren(...items.map(card));
   };
   const load = async () => {
     try {
-      const d = await fetch('/transmissoes', { cache: 'no-store' }).then((r) => r.json());
+      if (!senha()) return askPassword();
+      const d = await fetch('/transmissoes', { cache: 'no-store', headers: { 'X-Senha': senha() } }).then((r) => r.json());
+      if (d.senha) { data = null; return askPassword('Senha errada.'); }
       if (!d.available) throw new Error(d.error || 'Indisponível no momento.');
       data = d.projects;
       render();
@@ -140,7 +229,9 @@ export function masterScript() {
   list.replaceChildren(...Array.from({ length: 6 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'thumb' }), el('div', { class: 'bar' }), el('div', { class: 'bar' }))));
   search.addEventListener('input', () => { shown = ''; if (data) render(); });
   load();
-  setInterval(load, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+  // Atualiza sozinho, mas não com um menu aberto ou na tela da senha
+  const quiet = () => document.querySelector('.menu:not([hidden])') || document.querySelector('.login');
+  setInterval(() => { if (!quiet()) load(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !quiet()) load(); });
 })();`;
 }

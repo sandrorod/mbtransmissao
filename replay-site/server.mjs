@@ -1,18 +1,20 @@
 // Página pública dos replays (replay.maisbasquete.com.br).
 //
-// Lê a pasta "Estúdio ao Vivo · Replays" do Google Drive — para onde o Estúdio envia cada replay sozinho — e mostra
-// a transmissão mais recente (ou outra escolhida no topo), agrupada pelas pastas da área Replay. Fica no ar mesmo
-// com o Mac desligado. Sem dependências: Node 20+ (fetch nativo).
+// Lê a pasta principal de replays do Google Drive (pasta principal › projetos › PASTAS, ex.: REPLAYS › Projeto ›
+// "Círculo Militar X Santo André"). Cada pasta (o 2º nível) tem um link próprio, /?p=<id>, e quem recebe o link vê
+// só aquela pasta. Sem link (/) a página fica em branco. A lista de todas as pastas, com copiar link, renomear e
+// excluir, fica em /todas, protegida por senha. Sem dependências: Node 20+ (fetch nativo).
 //
 // Variáveis de ambiente:
 //   DRIVE_FOLDER_ID   id da pasta principal no Drive (compartilhada como "Qualquer pessoa com o link: leitor")
 //   GOOGLE_API_KEY    chave de API do Google Cloud com a Google Drive API ativada (só lê arquivos públicos)
+//   ADMIN_PASSWORD    senha da página /todas (sem ela vale a EDIT_PASSWORD; sem nenhuma, /todas não abre)
 //   PORT              porta (padrão 80)
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
 import { masterHtml, masterScript } from './master.mjs';
-import { checkPassword, cleanFileName, editEnabled, readJson, renameFile } from './drive-edit.mjs';
+import { adminEnabled, checkAdmin, checkPassword, cleanFileName, editEnabled, readJson, renameFile, trashFile } from './drive-edit.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -21,6 +23,9 @@ const API = process.env.DRIVE_API_BASE || 'https://www.googleapis.com/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 const ID_RE = /^[\w-]{10,128}$/;
 const CACHE_MS = 10_000;
+/** Pasta "excluída" pelo site quando o Google não deixa mandar para a lixeira: fica escondida (apagar no Drive). */
+const HIDDEN_PREFIX = '[excluída] ';
+const visible = (f) => !String(f.name ?? '').startsWith(HIDDEN_PREFIX);
 
 if (!ROOT || !KEY) console.warn('[replay-site] Falta DRIVE_FOLDER_ID e/ou GOOGLE_API_KEY: a página vai mostrar o erro.');
 
@@ -81,32 +86,51 @@ const videoFiles = new Map();
 
 async function projects() {
   if (projectsCache.value && Date.now() - projectsCache.at < CACHE_MS) return projectsCache.value;
-  const value = (await children(ROOT)).filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0 }));
+  const value = (await children(ROOT)).filter((f) => f.mimeType === FOLDER && visible(f)).map((f) => ({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0 }));
   projectsCache = { at: Date.now(), value };
   return value;
 }
 
-async function listing(projectId) {
-  const cached = listingCache.get(projectId);
+/**
+ * As PASTAS do site: as subpastas de cada projeto (2º nível), mais nova primeiro. É o que tem link próprio e o que
+ * aparece em /todas; o projeto em si (a pasta principal de cada um) não aparece.
+ */
+let foldersCache = { at: 0, value: null };
+async function folders() {
+  if (foldersCache.value && Date.now() - foldersCache.at < CACHE_MS) return foldersCache.value;
+  const out = [];
+  for (const p of await projects()) {
+    for (const f of (await children(p.id)).filter((x) => x.mimeType === FOLDER && visible(x))) {
+      out.push({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0, project: p.name });
+    }
+  }
+  out.sort((a, b) => b.createdAt - a.createdAt);
+  foldersCache = { at: Date.now(), value: out };
+  return out;
+}
+const forgetFolders = () => { foldersCache = { at: 0, value: null }; projectsCache = { at: 0, value: null }; listingCache.clear(); };
+
+/** Vídeos de UMA pasta: os de dentro dela e, se ela tiver subpastas, agrupados por subpasta. */
+async function listing(folderId) {
+  const cached = listingCache.get(folderId);
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
-  const list = await projects();
-  const project = list.find((p) => p.id === projectId);
-  if (!project) return null;
-  const top = await children(project.id);
+  const folder = (await folders()).find((f) => f.id === folderId);
+  if (!folder) return null;
+  const top = await children(folder.id);
   const groups = [];
-  for (const folder of top.filter((f) => f.mimeType === FOLDER).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))) {
-    groups.push({ name: folder.name, videos: (await children(folder.id)).filter(isVideo).map(video) });
+  for (const sub of top.filter((f) => f.mimeType === FOLDER && visible(f)).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))) {
+    groups.push({ name: sub.name, videos: (await children(sub.id)).filter(isVideo).map(video) });
   }
   groups.push({ name: null, videos: top.filter(isVideo).map(video) });
   for (const g of groups) for (const v of g.videos) { knownVideos.add(v.id); videoFiles.set(v.id, v.file); }
-  const value = { project: project.name, projectId: project.id, groups };
-  listingCache.set(projectId, { at: Date.now(), value });
+  const value = { project: folder.name, projectId: folder.id, groups };
+  listingCache.set(folderId, { at: Date.now(), value });
   return value;
 }
 
 /** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
 async function overview() {
-  const list = await projects();
+  const list = await folders();
   const out = new Array(list.length);
   let next = 0;
   // 4 de cada vez: rápido sem estourar a cota do Drive quando há muitas transmissões.
@@ -119,7 +143,7 @@ async function overview() {
         const all = l.groups.flatMap((g) => g.videos);
         const newest = all.reduce((a, b) => (!a || b.createdAt > a.createdAt ? b : a), null);
         out[i] = {
-          id: p.id, name: p.name, createdAt: p.createdAt, latest: i === 0,
+          id: p.id, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0,
           groups: l.groups.filter((g) => g.videos.length).map((g) => ({ name: g.name ?? 'Fora de pasta', n: g.videos.length })),
           videos: all.length,
           bytes: all.reduce((s, v) => s + v.bytes, 0),
@@ -127,7 +151,7 @@ async function overview() {
           cover: newest ? newest.src : null,
         };
       } catch (e) {
-        out[i] = { id: p.id, name: p.name, createdAt: p.createdAt, latest: i === 0, groups: [], videos: 0, bytes: 0, lastAt: p.createdAt, cover: null, error: e instanceof Error ? e.message : String(e) };
+        out[i] = { id: p.id, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0, groups: [], videos: 0, bytes: 0, lastAt: p.createdAt, cover: null, error: e instanceof Error ? e.message : String(e) };
       }
     }
   }));
@@ -154,7 +178,7 @@ async function streamVideo(req, res, url, id) {
   if (!knownVideos.has(id)) {
     // Recarrega as listagens recentes antes de recusar (vídeo novo que ainda não estava no cache)
     try {
-      const list = await projects();
+      const list = await folders();
       for (const p of list.slice(0, 3)) {
         listingCache.delete(p.id);
         await listing(p.id);
@@ -200,6 +224,8 @@ export const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
     if (req.method === 'POST' && path === '/renomear') return void (await rename(req, res));
+    if (req.method === 'POST' && path === '/pasta/renomear') return void (await folderAction(req, res, 'renomear'));
+    if (req.method === 'POST' && path === '/pasta/excluir') return void (await folderAction(req, res, 'excluir'));
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, SECURITY).end();
     if (path === '/' || path === '/index.html') {
       res.writeHead(200, {
@@ -208,9 +234,9 @@ export const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-store',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; frame-src https://drive.google.com; img-src 'self' data: https://lh3.googleusercontent.com https://*.googleusercontent.com",
       });
-      // Link de UMA transmissão (/?p=<id>): só ela, sem o botão Todas nem a escolha de outras transmissões
+      // Só com o link de uma pasta (/?p=<id>) aparece alguma coisa, e só aquela pasta. Sem link: página em branco.
       const single = url.searchParams.has('p') || url.searchParams.has('projeto');
-      return void res.end(single ? HTML_SINGLE : HTML);
+      return void res.end(single ? HTML_SINGLE : BLANK_HTML);
     }
     if (path === '/todas' || path === '/todas/') {
       res.writeHead(200, {
@@ -225,27 +251,33 @@ export const server = http.createServer(async (req, res) => {
       res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return void res.end(MASTER_SCRIPT);
     }
-    if (path === '/transmissoes') return json(res, 200, { available: true, projects: await overview() });
+    if (path === '/transmissoes') {
+      // Lista de TODAS as pastas: só com a senha da página /todas
+      if (!adminEnabled) return json(res, 200, { available: false, error: 'Falta configurar a senha da página (ADMIN_PASSWORD) no Easypanel.' });
+      if (!checkAdmin(req.headers['x-senha'])) {
+        await new Promise((r) => setTimeout(r, 1000));
+        return json(res, 401, { available: false, senha: true, error: 'Senha errada.' });
+      }
+      return json(res, 200, { available: true, edit: editEnabled, projects: await overview() });
+    }
     if (path === '/app.js') {
       res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return void res.end(SCRIPT);
     }
     if (path === '/saude') return json(res, 200, { ok: true });
-    if (path === '/projetos') {
-      const list = await projects();
-      return json(res, 200, { projects: list.map(({ id, name, createdAt }) => ({ id, name, createdAt })) });
-    }
     if (path === '/drive') {
-      let list = await projects();
+      // Só a pasta do link. Sem link, ou link de pasta que não existe (mais), não mostra nada — nunca "a mais recente".
       const wanted = url.searchParams.get('p') ?? url.searchParams.get('projeto');
-      // Transmissão nova (pasta acabou de ser criada pelo Estúdio): busca a lista de novo em vez de esperar o cache
-      if (wanted && ID_RE.test(wanted) && !list.some((p) => p.id === wanted) && Date.now() - projectsCache.at > 2000) {
-        projectsCache = { at: 0, value: null };
-        list = await projects();
+      if (!wanted || !ID_RE.test(wanted)) return json(res, 200, { available: false, error: 'Abra pelo link da pasta.' });
+      let list = await folders();
+      // Pasta nova (acabou de ser criada): busca a lista de novo em vez de esperar o cache
+      if (!list.some((p) => p.id === wanted) && Date.now() - foldersCache.at > 2000) {
+        forgetFolders();
+        list = await folders();
       }
-      const id = wanted && ID_RE.test(wanted) && list.some((p) => p.id === wanted) ? wanted : list[0]?.id;
-      if (!id) return json(res, 200, { available: true, project: '', projectId: null, groups: [] });
-      return json(res, 200, { available: true, edit: editEnabled, ...(await listing(id)) });
+      if (!list.some((p) => p.id === wanted)) return json(res, 200, { available: false, error: 'Esta pasta não existe mais ou o link está errado.' });
+      // edit: false — quem vem pelo link não renomeia nem exclui nada (isso só em /todas)
+      return json(res, 200, { available: true, edit: false, ...(await listing(wanted)) });
     }
     const m = /^\/d\/([\w-]{10,128})$/.exec(path);
     if (m) return void (await streamVideo(req, res, url, m[1]));
@@ -283,10 +315,47 @@ async function rename(req, res) {
   }
 }
 
+/**
+ * Ações da página /todas numa pasta: renomear ou excluir. Pedem a senha da página e só valem para pastas listadas.
+ * Excluir manda a pasta (com o conteúdo) para a lixeira do Drive; se o Google não deixar (a conta de serviço não é
+ * a dona), a pasta é renomeada para "[excluída] …" e some do site — apagar de vez fica para o Drive.
+ */
+async function folderAction(req, res, action) {
+  if (!adminEnabled) return json(res, 403, { ok: false, error: 'Falta configurar a senha da página (ADMIN_PASSWORD).' });
+  const body = await readJson(req).catch(() => null);
+  if (!checkAdmin(req.headers['x-senha'])) {
+    await new Promise((r) => setTimeout(r, 1000));
+    return json(res, 401, { ok: false, senha: true, error: 'Senha errada.' });
+  }
+  if (!editEnabled) return json(res, 200, { ok: false, error: 'Para renomear e excluir, configure a conta de serviço (GOOGLE_SERVICE_ACCOUNT) no Easypanel e compartilhe a pasta do Drive com ela como Editor.' });
+  const id = typeof body?.id === 'string' && ID_RE.test(body.id) ? body.id : null;
+  const folder = id ? (await folders()).find((f) => f.id === id) : null;
+  if (!folder) return json(res, 404, { ok: false, error: 'Pasta não encontrada.' });
+  try {
+    if (action === 'renomear') {
+      const name = cleanFileName(body.nome, '');
+      if (!name) return json(res, 400, { ok: false, error: 'Digite um nome.' });
+      const saved = await renameFile(id, name);
+      forgetFolders();
+      return json(res, 200, { ok: true, name: saved });
+    }
+    if (await trashFile(id)) {
+      forgetFolders();
+      return json(res, 200, { ok: true, trashed: true });
+    }
+    await renameFile(id, HIDDEN_PREFIX + folder.name);
+    forgetFolders();
+    return json(res, 200, { ok: true, trashed: false });
+  } catch (e) {
+    return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
 if (process.env.NODE_ENV !== 'test') server.listen(PORT, () => console.log(`[replay-site] na porta ${PORT}`));
 
 // ─── Página (visual em page.mjs, o mesmo do link Wi‑Fi do Estúdio) ───────────────────────────────────────────
-const HTML = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: true });
+/** Sem link de pasta: página em branco (nada é listado nem aparece). */
+const BLANK_HTML = '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Replays</title></head><body style="margin:0;background:#09090b"></body></html>';
 const HTML_SINGLE = pageHtml({ title: 'Replays', siteName: 'Mais Basquete', picker: false });
 const SCRIPT = pageScript({ mode: 'site', title: 'Replays', siteName: 'Mais Basquete' });
 const MASTER_HTML = masterHtml({ siteName: 'Mais Basquete' });

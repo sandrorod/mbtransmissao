@@ -24,6 +24,8 @@ function readAccount(raw) {
 
 const account = readAccount(process.env.GOOGLE_SERVICE_ACCOUNT ?? '');
 const password = process.env.EDIT_PASSWORD ?? '';
+/** Senha da página /todas (a única que mostra todas as pastas e deixa copiar link, renomear e excluir). */
+const adminPassword = process.env.ADMIN_PASSWORD || password;
 
 if (process.env.GOOGLE_SERVICE_ACCOUNT && !account) console.warn('[edição] GOOGLE_SERVICE_ACCOUNT inválida: o site fica só de leitura.');
 
@@ -31,6 +33,17 @@ if (process.env.GOOGLE_SERVICE_ACCOUNT && !account) console.warn('[edição] GOO
 export const editEnabled = Boolean(account && password);
 /** E-mail com quem compartilhar a pasta do Drive como Editor. */
 export const editAccountEmail = account?.client_email ?? null;
+
+/** A página /todas pode ser aberta? (tem senha configurada) */
+export const adminEnabled = Boolean(adminPassword);
+
+const same = (given, expected) => {
+  if (typeof given !== 'string' || !expected) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+export const checkAdmin = (given) => same(given, adminPassword);
 
 export function checkPassword(given) {
   if (!editEnabled || typeof given !== 'string') return false;
@@ -87,6 +100,23 @@ export async function renameFile(id, name) {
   }
   if (!res.ok) throw new Error(`Google Drive ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return (await res.json()).name;
+}
+
+/**
+ * Manda para a lixeira do Drive (a pasta vai com tudo o que tem dentro). O Google só deixa o DONO fazer isso;
+ * a conta de serviço é Editora, então para pastas criadas pela conta do Estúdio a resposta é 403 e quem chama
+ * esconde a pasta (hideFile) em vez de apagar.
+ */
+export async function trashFile(id) {
+  const res = await fetch(`${DRIVE}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trashed: true }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.ok) return true;
+  if (res.status === 403 || res.status === 404) return false;
+  throw new Error(`Google Drive ${res.status}: ${(await res.text()).slice(0, 200)}`);
 }
 
 /** Lê o corpo JSON de um POST (pequeno). */

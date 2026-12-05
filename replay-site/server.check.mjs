@@ -1,4 +1,5 @@
-// Testa o site dos replays com um Drive falso: lista a transmissão e renomeia um replay (senha + conta de serviço).
+// Testa o site dos replays com um Drive falso: página em branco sem link, só a pasta do link, /todas com senha,
+// renomear e excluir pasta (o Google recusa a lixeira para quem não é dono: a pasta fica escondida).
 // Arquivo .check.mjs (e não .test) para o vitest do Estúdio não tentar rodar: `npm test` aqui dentro.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,10 +10,14 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const tree = {
   ROOTFOLDER01: [{ id: 'TRANS_0000001', name: 'Final', mimeType: FOLDER, createdTime: '2026-11-30T10:00:00Z' }],
   TRANS_0000001: [
-    { id: 'PASTA_LANCES1', name: 'Lances', mimeType: FOLDER },
+    { id: 'PASTA_LANCES1', name: 'Jogo A', mimeType: FOLDER, createdTime: '2026-11-30T10:00:30Z' },
     { id: 'VID_SOLTO_001', name: 'Abertura.mp4', mimeType: 'video/mp4', size: '100', createdTime: '2026-11-30T10:01:00Z' },
   ],
-  PASTA_LANCES1: [{ id: 'VID_LANCE_001', name: 'Cesta de 3.mp4', mimeType: 'video/mp4', size: '200', createdTime: '2026-11-30T10:02:00Z' }],
+  PASTA_LANCES1: [
+    { id: 'SUB_QUARTO_01', name: '1º quarto', mimeType: FOLDER },
+    { id: 'VID_LANCE_001', name: 'Cesta de 3.mp4', mimeType: 'video/mp4', size: '200', createdTime: '2026-11-30T10:02:00Z' },
+  ],
+  SUB_QUARTO_01: [{ id: 'VID_QUARTO_01', name: 'Toco.mp4', mimeType: 'video/mp4', size: '50', createdTime: '2026-11-30T10:03:00Z' }],
 };
 const renamed = [];
 let fake, site, base;
@@ -34,9 +39,13 @@ before(async () => {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
-        renamed.push({ id: m[1], name: JSON.parse(body).name });
+        const b = JSON.parse(body);
+        // Conta de serviço não é dona: o Google recusa mandar para a lixeira
+        if (b.trashed) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{}'); }
+        renamed.push({ id: m[1], name: b.name });
+        for (const list of Object.values(tree)) for (const f of list) if (f.id === m[1]) f.name = b.name;
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ id: m[1], name: JSON.parse(body).name }));
+        res.end(JSON.stringify({ id: m[1], name: b.name }));
       });
       return;
     }
@@ -58,17 +67,58 @@ after(() => { site.close(); fake.close(); });
 
 const rename = (id, nome, senha) => fetch(base + '/renomear', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha }, body: JSON.stringify({ id, nome }) });
 
-test('lista a transmissão e diz que dá para editar', async () => {
-  const d = await fetch(base + '/drive').then((r) => r.json());
-  assert.equal(d.edit, true);
-  assert.equal(d.groups.find((g) => g.name === 'Lances').videos[0].file, 'Cesta de 3.mp4');
-  new Function(await fetch(base + '/app.js').then((r) => r.text()));
+const get = (path, senha) => fetch(base + path, { headers: senha ? { 'X-Senha': senha } : {} });
+const folderPost = (path, body, senha) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Senha': senha }, body: JSON.stringify(body) });
+
+test('sem link: página em branco e nada listado', async () => {
+  const html = await get('/').then((r) => r.text());
+  assert.ok(!html.includes('<script'), 'a página sem link não carrega nada');
+  const d = await get('/drive').then((r) => r.json());
+  assert.equal(d.available, false);
+  assert.equal(d.groups, undefined);
+  assert.equal((await get('/projetos')).status, 404);
 });
 
-test('renomeia no Drive com a senha certa e mantém o .mp4', async () => {
+test('link da pasta: só ela, sem Todas e sem edição', async () => {
+  const html = await get('/?p=PASTA_LANCES1').then((r) => r.text());
+  assert.ok(!html.includes('/todas'), 'sem o botão Todas');
+  assert.ok(!html.includes('id="projeto"'), 'sem escolher outra pasta');
+  const d = await get('/drive?p=PASTA_LANCES1').then((r) => r.json());
+  assert.equal(d.edit, false);
+  assert.equal(d.project, 'Jogo A');
+  assert.equal(d.groups.find((g) => g.name === null).videos[0].file, 'Cesta de 3.mp4');
+  assert.equal(d.groups.find((g) => g.name === '1º quarto').videos[0].file, 'Toco.mp4');
+  // o projeto (pasta principal) não tem link próprio
+  assert.equal((await get('/drive?p=TRANS_0000001').then((r) => r.json())).available, false);
+  new Function(await get('/app.js').then((r) => r.text()));
+});
+
+test('/todas: só com senha, lista as subpastas e não o projeto', async () => {
+  new Function(await get('/todas.js').then((r) => r.text()));
+  assert.equal((await get('/transmissoes')).status, 401);
+  assert.equal((await get('/transmissoes', 'errada')).status, 401);
+  const d = await get('/transmissoes', 'segredo').then((r) => r.json());
+  assert.deepEqual(d.projects.map((p) => p.name), ['Jogo A']);
+  assert.equal(d.projects[0].videos, 2);
+});
+
+test('renomeia replay com a senha certa e mantém o .mp4', async () => {
   assert.equal((await rename('VID_LANCE_001', 'Bola de 3', 'errada')).status, 401);
   assert.equal((await rename('NAO_LISTADO_1', 'x', 'segredo')).status, 404);
   const ok = await (await rename('VID_LANCE_001', 'Bola de 3 do Pedro', 'segredo')).json();
   assert.equal(ok.ok, true);
-  assert.deepEqual(renamed, [{ id: 'VID_LANCE_001', name: 'Bola de 3 do Pedro.mp4' }]);
+  assert.deepEqual(renamed.at(-1), { id: 'VID_LANCE_001', name: 'Bola de 3 do Pedro.mp4' });
+});
+
+test('renomear e excluir pasta: só com senha; sem lixeira, a pasta some do site', async () => {
+  assert.equal((await folderPost('/pasta/renomear', { id: 'PASTA_LANCES1', nome: 'X' }, 'errada')).status, 401);
+  assert.equal((await folderPost('/pasta/excluir', { id: 'TRANS_0000001' }, 'segredo')).status, 404, 'o projeto não é pasta do site');
+  const r = await folderPost('/pasta/renomear', { id: 'PASTA_LANCES1', nome: 'Final Sub 13' }, 'segredo').then((x) => x.json());
+  assert.equal(r.ok, true);
+  assert.equal((await get('/drive?p=PASTA_LANCES1').then((x) => x.json())).project, 'Final Sub 13');
+  const del = await folderPost('/pasta/excluir', { id: 'PASTA_LANCES1' }, 'segredo').then((x) => x.json());
+  assert.deepEqual(del, { ok: true, trashed: false });
+  assert.equal(renamed.at(-1).name, '[excluída] Final Sub 13');
+  assert.equal((await get('/drive?p=PASTA_LANCES1').then((x) => x.json())).available, false, 'o link para de funcionar');
+  assert.deepEqual((await get('/transmissoes', 'segredo').then((x) => x.json())).projects, []);
 });
