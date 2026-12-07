@@ -19,6 +19,11 @@ const MASTER_CSS = `
   .pill.err { color: #fca5a5; }
   .notice { margin: 0 0 18px; padding: 12px 16px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px #fca5a5; color: #fca5a5; font-size: 14px; overflow-wrap: anywhere; }
   .notice[hidden] { display: none; }
+  .meta-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .meta-row .meta { min-width: 0; }
+  .views { flex: none; margin-top: 3px; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .views svg { width: 15px; height: 15px; }
+  .notice.soft { color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
   .card-wrap { position: relative; min-width: 0; }
   .dots { position: absolute; top: 8px; right: 8px; z-index: 3; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 10px; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
   .dots svg { width: 20px; height: 20px; }
@@ -58,6 +63,7 @@ export function masterHtml({ siteName }) {
 </div></header>
 <main>
   <p class="notice" id="aviso" role="alert" hidden></p>
+  <p class="notice soft" id="aviso-contador" hidden>O contador de aberturas zera a cada atualização do site. Para guardar: Easypanel › serviço do replay › Montagens › Adicionar volume, caminho /data, e Deploy.</p>
   <h2 class="section-title" id="secao"></h2>
   <section class="grid" id="lista" aria-live="polite"></section>
 </main>
@@ -75,6 +81,7 @@ export function masterScript() {
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     dots: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
     alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
   };
   const el = (tag, attrs, ...kids) => {
@@ -127,7 +134,8 @@ export function masterScript() {
     // Embaixo do nome, numa linha só: data/hora de criação e quantos replays tem em cada pasta.
     const counts = p.groups.map((g) => g.n + ' ' + g.name.toLowerCase()).join(' · ');
     const meta = el('p', { class: 'meta' }, [when(p.createdAt), p.videos ? counts : 'sem replays ainda', p.error ? 'erro ao ler' : ''].filter(Boolean).join(' · '));
-    const link = el('a', { class: 'project', href: linkOf(p), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), meta)));
+    const views = el('span', { class: 'views', 'data-views': p.id }, icon('eye'), el('span', null, ''));
+    const link = el('a', { class: 'project', href: linkOf(p), title: p.name }, thumb, el('div', { class: 'info' }, el('div', { class: 'text' }, el('h3', { class: 'name' }, p.name), el('div', { class: 'meta-row' }, meta, views))));
     // ⋮: copiar link, renomear e excluir — só nesta página (quem abre o link da pasta só assiste)
     const dots = el('button', { type: 'button', class: 'dots', 'aria-label': 'Opções de ' + p.name, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('dots'));
     const item = (label, fn, cls) => { const b = el('button', { type: 'button', role: 'menuitem', class: cls || null }, label); b.addEventListener('click', (e) => { e.preventDefault(); closeMenus(); fn(); }); return b; };
@@ -210,12 +218,23 @@ export function masterScript() {
     list.replaceChildren(form);
     input.focus();
   };
-  const render = () => {
+  // Contador: troca só o número, sem redesenhar os cartões
+  const showViews = () => {
+    for (const v of document.querySelectorAll('[data-views]')) {
+      const p = data.find((x) => x.id === v.dataset.views);
+      if (!p) continue;
+      v.lastChild.textContent = (p.visitors || 0).toLocaleString('pt-BR');
+      v.title = 'Aberta por ' + plural(p.visitors || 0, 'IP diferente', 'IPs diferentes');
+      v.setAttribute('aria-label', v.title);
+    }
+  };
+  const render = () => { draw(); showViews(); };
+  const draw = () => {
     const q = search.value.trim().toLowerCase();
     const all = data;
     const items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
     sub.textContent = plural(all.length, 'pasta', 'pastas') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
-    const key = JSON.stringify([q, items]);
+    const key = JSON.stringify([q, items.map((p) => ({ ...p, visitors: 0 }))]);
     if (key === shown) return;
     shown = key;
     section.textContent = items.length ? 'Pastas salvas no Drive' : '';
@@ -235,6 +254,7 @@ export function masterScript() {
       if (d.senha) { data = null; return askPassword('Senha errada.'); }
       if (!d.available) throw new Error(d.error || 'Indisponível no momento.');
       data = d.projects;
+      $('aviso-contador').hidden = d.visitsPersist !== false;
       $('aviso').hidden = !d.editProblem;
       $('aviso').textContent = d.editProblem ? 'Renomear e excluir não vão funcionar: ' + d.editProblem : '';
       render();

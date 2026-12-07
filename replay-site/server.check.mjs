@@ -5,6 +5,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const dataDir = mkdtempSync(join(tmpdir(), 'replay-site-'));
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const tree = {
@@ -61,7 +66,7 @@ before(async () => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const account = { client_email: 'site@teste.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: f + '/token' };
   Object.assign(process.env, {
-    NODE_ENV: 'test', DRIVE_FOLDER_ID: 'ROOTFOLDER01', GOOGLE_API_KEY: 'k', DRIVE_API_BASE: f + '/drive',
+    NODE_ENV: 'test', DATA_DIR: dataDir, DRIVE_FOLDER_ID: 'ROOTFOLDER01', GOOGLE_API_KEY: 'k', DRIVE_API_BASE: f + '/drive',
     GOOGLE_SERVICE_ACCOUNT: Buffer.from(JSON.stringify(account)).toString('base64'), ADMIN_PASSWORD: 'segredo', DRIVE_EDIT_BASE: f + '/drive',
   });
   ({ server: site } = await import('./server.mjs'));
@@ -112,6 +117,25 @@ test('/todas: só com senha, lista as subpastas e o projeto com vídeos soltos',
   assert.equal(d.edit, rootEditable);
   if (rootEditable) assert.equal(d.editProblem, null);
   else assert.match(d.editProblem, /site@teste.* como Editor/);
+});
+
+test('contador: IPs diferentes por pasta, e o link do projeto conta nas subpastas', async () => {
+  const open = (id, ip) => fetch(`${base}/drive?p=${id}`, { headers: { 'X-Forwarded-For': ip } });
+  const counts = async () => Object.fromEntries((await get('/transmissoes', 'segredo').then((r) => r.json())).projects.map((p) => [p.name, p.visitors]));
+  const was = await counts();
+  for (const ip of ['200.1.1.1', '200.1.1.1', '9.9.9.9, 200.1.1.1', '200.1.1.2', '2804:14c:1:2:aaaa::1', '2804:14c:1:2:bbbb::9']) await open('PASTA_LANCES1', ip);
+  assert.deepEqual(await counts(), { 'Jogo A': was['Jogo A'] + 3, Final: was.Final });
+  await open('TRANS_0000001', '200.1.1.2');
+  await open('TRANS_0000001', '200.1.1.3');
+  assert.deepEqual(await counts(), { 'Jogo A': was['Jogo A'] + 4, Final: was.Final + 2 });
+  await fetch(`${base}/?p=PASTA_LANCES1`, { headers: { 'X-Forwarded-For': '200.1.1.9' } }); // prévia de link: não conta
+  assert.equal((await counts())['Jogo A'], was['Jogo A'] + 4);
+  assert.ok(!readFileSync(join(dataDir, 'aberturas.txt'), 'utf8').includes('200.1.1'), 'o IP não é gravado');
+  // servidor reiniciado: lê o arquivo e continua contando
+  const again = await import('./visits.mjs?reinicio');
+  assert.equal(again.visitors('PASTA_LANCES1', 'TRANS_0000001'), was['Jogo A'] + 4);
+  again.countVisit('PASTA_LANCES1', '200.1.1.1');
+  assert.equal(again.visitors('PASTA_LANCES1', 'TRANS_0000001'), was['Jogo A'] + 4);
 });
 
 test('quem vem pelo link não altera nada: só Baixar, e renomear replay não existe mais', async () => {

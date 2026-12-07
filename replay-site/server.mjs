@@ -9,12 +9,14 @@
 //   DRIVE_FOLDER_ID   id da pasta principal no Drive (compartilhada como "Qualquer pessoa com o link: leitor")
 //   GOOGLE_API_KEY    chave de API do Google Cloud com a Google Drive API ativada (só lê arquivos públicos)
 //   ADMIN_PASSWORD    senha da página /todas (sem ela vale a EDIT_PASSWORD; sem nenhuma, /todas não abre)
+//   DATA_DIR          onde fica o contador de aberturas (padrão /data; no Easypanel, um volume)
 //   PORT              porta (padrão 80)
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
 import { masterHtml, masterScript } from './master.mjs';
 import { adminEnabled, checkAdmin, cleanFileName, editEnabled, editProblem, readJson, renameFile, trashFile } from './drive-edit.mjs';
+import { clientIp, countVisit, isInternal, visitors, visitsPersist } from './visits.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -118,7 +120,7 @@ async function folders() {
     const subs = inside.filter((x) => x.mimeType === FOLDER && visible(x));
     out.push({ ...p, project: p.name, top: true, subs: subs.length, loose: inside.some(isVideo) });
     for (const f of subs) {
-      out.push({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0, project: p.name });
+      out.push({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0, project: p.name, projectId: p.id });
     }
   }
   out.sort((a, b) => b.createdAt - a.createdAt);
@@ -149,7 +151,8 @@ async function listing(folderId) {
 let overviewRunning = null;
 async function overview() {
   overviewRunning ??= readOverview().finally(() => { overviewRunning = null; });
-  return withEdits(await overviewRunning).filter(visible);
+  // O link do projeto mostra também as subpastas: quem abriu por ele conta nelas (o mesmo IP, uma vez só)
+  return withEdits(await overviewRunning).filter(visible).map((p) => ({ ...p, visitors: visitors(p.id, ...(p.projectId ? [p.projectId] : [])) }));
 }
 
 /** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
@@ -169,7 +172,7 @@ async function readOverview() {
         const all = groups.flatMap((g) => g.videos);
         const newest = all.reduce((a, b) => (!a || b.createdAt > a.createdAt ? b : a), null);
         out[i] = {
-          id: p.id, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0,
+          id: p.id, projectId: p.projectId, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0,
           groups: groups.filter((g) => g.videos.length).map((g) => ({ name: g.name ?? 'Fora de pasta', n: g.videos.length })),
           videos: all.length,
           bytes: all.reduce((s, v) => s + v.bytes, 0),
@@ -177,7 +180,7 @@ async function readOverview() {
           cover: newest ? newest.src : null,
         };
       } catch (e) {
-        out[i] = { id: p.id, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0, groups: [], videos: 0, bytes: 0, lastAt: p.createdAt, cover: null, error: e instanceof Error ? e.message : String(e) };
+        out[i] = { id: p.id, projectId: p.projectId, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0, groups: [], videos: 0, bytes: 0, lastAt: p.createdAt, cover: null, error: e instanceof Error ? e.message : String(e) };
       }
     }
   }));
@@ -284,13 +287,13 @@ export const server = http.createServer(async (req, res) => {
         return json(res, 401, { available: false, senha: true, error: 'Senha errada.' });
       }
       const [problem, projects] = await Promise.all([editProblem(ROOT), overview()]);
-      return json(res, 200, { available: true, edit: editEnabled && !problem, editProblem: problem, projects });
+      return json(res, 200, { available: true, edit: editEnabled && !problem, editProblem: problem, visitsPersist, projects });
     }
     if (path === '/app.js') {
       res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return void res.end(SCRIPT);
     }
-    if (path === '/saude') return json(res, 200, { ok: true });
+    if (path === '/saude') return json(res, 200, { ok: true, ip: isInternal(clientIp(req)) ? 'interno' : 'visitante' });
     if (path === '/drive') {
       // Só a pasta do link. Sem link, ou link de pasta que não existe (mais), não mostra nada — nunca "a mais recente".
       const wanted = url.searchParams.get('p') ?? url.searchParams.get('projeto');
@@ -302,6 +305,8 @@ export const server = http.createServer(async (req, res) => {
         list = await folders();
       }
       if (!list.some((p) => p.id === wanted)) return json(res, 200, { available: false, error: 'Esta pasta não existe mais ou o link está errado.' });
+      // Conta aqui (e não ao entregar a página): as prévias de link do WhatsApp etc. não chegam até este pedido
+      if (req.method === 'GET') countVisit(wanted, clientIp(req));
       // edit: false — quem vem pelo link não renomeia nem exclui nada (isso só em /todas)
       return json(res, 200, { available: true, edit: false, ...(await listing(wanted)) });
     }

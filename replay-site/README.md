@@ -58,3 +58,8 @@ O site só lê o Drive. Para renomear e excluir pastas em `/todas` (se faltar al
 
 Sem essas duas variáveis o site continua só de leitura. Renomear muda só o arquivo no Drive: o nome no app/Estúdio
 continua o antigo.
+
+## Contador de aberturas em /todas
+
+O 👁 de cada pasta é quantos IPs diferentes já abriram o link dela (ou o do projeto, que também mostra a pasta). Para
+não zerar a cada deploy: Easypanel › serviço › **Montagens › Adicionar volume**, nome `dados`, caminho **`/data`**, e Deploy.
