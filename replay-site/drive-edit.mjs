@@ -6,20 +6,43 @@
 //   GOOGLE_SERVICE_ACCOUNT  o JSON da chave da conta de serviço (inteiro, ou em base64)
 //   ADMIN_PASSWORD          senha da página /todas (sem ela vale a EDIT_PASSWORD)
 // Sem a conta e uma das senhas, o site fica só de leitura.
-import { createSign, timingSafeEqual } from 'node:crypto';
+import { createPrivateKey, createSign, timingSafeEqual } from 'node:crypto';
 
 const DRIVE = process.env.DRIVE_EDIT_BASE || 'https://www.googleapis.com/drive/v3'; // DRIVE_EDIT_BASE: só para testes
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 
-function readAccount(raw) {
-  if (!raw) return null;
+/** Lê a chave aceitando os tropeços comuns ao colar: aspas em volta, nome da variável repetido, quebras de linha. */
+export function readAccount(raw) {
+  let text = cleanPaste(raw);
+  if (!text) return null;
+  if (!text.includes('{')) text = Buffer.from(text.replace(/\s+/g, ''), 'base64').toString('utf8');
+  let acc = null;
   try {
-    const text = raw.trim().startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
-    const acc = JSON.parse(text);
-    return acc.client_email && acc.private_key ? acc : null;
+    acc = JSON.parse(text);
+  } catch {
+    // JSON estragado pelo painel (\n da chave virou quebra de linha, aspas com barra): pega só os campos necessários
+    const field = (name) => new RegExp(`\\\\?"${name}\\\\?"\\s*:\\s*\\\\?"([^"]+?)\\\\?"`).exec(text)?.[1];
+    acc = { client_email: field('client_email'), private_key: field('private_key') };
+  }
+  if (!acc?.client_email || !acc.private_key) return null;
+  const key = String(acc.private_key).replace(/\\+n/g, '\n');
+  try {
+    createPrivateKey(key); // chave cortada no meio: melhor avisar agora do que falhar ao renomear
   } catch {
     return null;
   }
+  return { ...acc, private_key: key };
+}
+const cleanPaste = (raw) => String(raw ?? '').trim().replace(/^['"]+/, '').replace(/^(\s*GOOGLE_SERVICE_ACCOUNT\s*=\s*)+/, '').replace(/^['"]+|['"]+$/g, '').trim();
+
+/** O que chegou na variável, sem mostrar o conteúdo (para o aviso de /todas). */
+export function describePaste(raw) {
+  const text = cleanPaste(raw);
+  const size = `chegaram ${text.length} caracteres`;
+  if (text.includes('@') && !text.includes('{')) return `${size}, parece ser só o e-mail. Tem que ser o conteúdo do arquivo .json`;
+  if (text.startsWith('{') && text.length < 1000) return `${size}, só o começo do arquivo: o Easypanel cortou nas quebras de linha. Cole em uma linha só (base64)`;
+  if (text.length < 1000) return `${size}, e o certo são uns 3000. Copie de novo com o comando e cole em uma linha só`;
+  return `${size}, mas não dá para ler a chave (cortada ou misturada com outro texto). Apague a linha e cole de novo`;
 }
 
 const account = readAccount(process.env.GOOGLE_SERVICE_ACCOUNT ?? '');
@@ -71,7 +94,7 @@ async function accessToken() {
 let problemCache = { at: 0, value: null };
 export async function editProblem(rootId) {
   if (!process.env.GOOGLE_SERVICE_ACCOUNT) return 'falta a variável GOOGLE_SERVICE_ACCOUNT no Easypanel.';
-  if (!account) return 'a variável GOOGLE_SERVICE_ACCOUNT no Easypanel está inválida: cole o arquivo JSON inteiro.';
+  if (!account) return `a variável GOOGLE_SERVICE_ACCOUNT no Easypanel está errada: ${describePaste(process.env.GOOGLE_SERVICE_ACCOUNT)}.`;
   if (problemCache.at && Date.now() - problemCache.at < 60_000) return problemCache.value;
   let value = null;
   try {

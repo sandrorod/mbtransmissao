@@ -132,3 +132,21 @@ test('renomear e excluir pasta: só com senha; sem lixeira, a pasta some do site
   assert.equal((await get('/drive?p=PASTA_LANCES1').then((x) => x.json())).available, false, 'o link para de funcionar');
   assert.deepEqual((await get('/transmissoes', 'segredo').then((x) => x.json())).projects.map((p) => p.name), ['Final']);
 });
+
+test('chave da conta de serviço: aceita os jeitos comuns de colar e explica quando não dá', async () => {
+  const { readAccount, describePaste } = await import('./drive-edit.mjs');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const raw = JSON.stringify({ type: 'service_account', private_key: pem, client_email: 'a@b.iam.gserviceaccount.com' }, null, 2);
+  const b64 = Buffer.from(raw).toString('base64');
+  const ways = { json: raw, b64, aspas: `"${b64}"`, repetido: `GOOGLE_SERVICE_ACCOUNT=${b64}`, quebrado: b64.replace(/(.{76})/g, '$1\n'), aspasJson: `'${raw}'`, quebrasReais: raw.replace(/\\n/g, '\n'), escapado: raw.replace(/"/g, '\\"') };
+  for (const [name, value] of Object.entries(ways)) {
+    const acc = readAccount(value);
+    assert.equal(acc?.client_email, 'a@b.iam.gserviceaccount.com', name);
+    assert.equal(acc.private_key.trim(), pem.trim(), name);
+  }
+  for (const bad of ['', '{', 'a@b.iam.gserviceaccount.com', b64.slice(0, 1500)]) assert.equal(readAccount(bad), null);
+  assert.match(describePaste('{'), /só o começo/);
+  assert.match(describePaste('a@b.iam.gserviceaccount.com'), /só o e-mail/);
+  assert.ok(!describePaste(b64.slice(0, 1500)).includes(b64.slice(0, 10)));
+});
