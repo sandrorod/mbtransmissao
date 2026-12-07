@@ -92,15 +92,19 @@ async function projects() {
 }
 
 /**
- * As PASTAS do site: as subpastas de cada projeto (2º nível), mais nova primeiro. É o que tem link próprio e o que
- * aparece em /todas; o projeto em si (a pasta principal de cada um) não aparece.
+ * As PASTAS do site, mais nova primeiro: a de cada projeto (é o link que o Estúdio dá, e onde ficam os replays
+ * enviados pela pasta "drive") e as subpastas dela. Todas têm link próprio; em /todas o projeto só aparece se tiver
+ * vídeos soltos (os das subpastas já aparecem nelas).
  */
 let foldersCache = { at: 0, value: null };
 async function folders() {
   if (foldersCache.value && Date.now() - foldersCache.at < CACHE_MS) return foldersCache.value;
   const out = [];
   for (const p of await projects()) {
-    for (const f of (await children(p.id)).filter((x) => x.mimeType === FOLDER && visible(x))) {
+    const inside = await children(p.id);
+    const subs = inside.filter((x) => x.mimeType === FOLDER && visible(x));
+    out.push({ ...p, project: p.name, top: true, subs: subs.length, loose: inside.some(isVideo) });
+    for (const f of subs) {
       out.push({ id: f.id, name: f.name, createdAt: Date.parse(f.createdTime ?? '') || 0, project: p.name });
     }
   }
@@ -130,7 +134,7 @@ async function listing(folderId) {
 
 /** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
 async function overview() {
-  const list = await folders();
+  const list = (await folders()).filter((f) => !f.top || f.loose);
   const out = new Array(list.length);
   let next = 0;
   // 4 de cada vez: rápido sem estourar a cota do Drive quando há muitas transmissões.
@@ -140,11 +144,13 @@ async function overview() {
       const p = list[i];
       try {
         const l = await listing(p.id);
-        const all = l.groups.flatMap((g) => g.videos);
+        // Projeto: conta só os vídeos soltos (os das subpastas têm o próprio cartão).
+        const groups = p.top ? l.groups.filter((g) => g.name === null) : l.groups;
+        const all = groups.flatMap((g) => g.videos);
         const newest = all.reduce((a, b) => (!a || b.createdAt > a.createdAt ? b : a), null);
         out[i] = {
           id: p.id, name: p.name, project: p.project, createdAt: p.createdAt, latest: i === 0,
-          groups: l.groups.filter((g) => g.videos.length).map((g) => ({ name: g.name ?? 'Fora de pasta', n: g.videos.length })),
+          groups: groups.filter((g) => g.videos.length).map((g) => ({ name: g.name ?? 'Fora de pasta', n: g.videos.length })),
           videos: all.length,
           bytes: all.reduce((s, v) => s + v.bytes, 0),
           lastAt: newest ? newest.createdAt : p.createdAt,
@@ -313,6 +319,8 @@ async function folderAction(req, res, action) {
       forgetFolders();
       return json(res, 200, { ok: true, name: saved });
     }
+    // Excluir o projeto levaria junto as pastas dos outros cartões.
+    if (folder.subs) return json(res, 200, { ok: false, error: 'Esta pasta tem outras pastas dentro. Exclua primeiro as de dentro.' });
     if (await trashFile(id)) {
       forgetFolders();
       return json(res, 200, { ok: true, trashed: true });

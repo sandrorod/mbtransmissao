@@ -88,18 +88,22 @@ test('link da pasta: só ela, sem Todas e sem edição', async () => {
   assert.equal(d.project, 'Jogo A');
   assert.equal(d.groups.find((g) => g.name === null).videos[0].file, 'Cesta de 3.mp4');
   assert.equal(d.groups.find((g) => g.name === '1º quarto').videos[0].file, 'Toco.mp4');
-  // o projeto (pasta principal) não tem link próprio
-  assert.equal((await get('/drive?p=TRANS_0000001').then((r) => r.json())).available, false);
+  // link do projeto (o que o Estúdio dá): os vídeos soltos e os das subpastas
+  const p = await get('/drive?p=TRANS_0000001').then((r) => r.json());
+  assert.equal(p.project, 'Final');
+  assert.equal(p.groups.find((g) => g.name === null).videos[0].file, 'Abertura.mp4');
+  assert.equal(p.groups.find((g) => g.name === 'Jogo A').videos[0].file, 'Cesta de 3.mp4');
+  // a pasta que guarda todos os projetos não tem link
+  assert.equal((await get('/drive?p=ROOTFOLDER01').then((r) => r.json())).available, false);
   new Function(await get('/app.js').then((r) => r.text()));
 });
 
-test('/todas: só com senha, lista as subpastas e não o projeto', async () => {
+test('/todas: só com senha, lista as subpastas e o projeto com vídeos soltos', async () => {
   new Function(await get('/todas.js').then((r) => r.text()));
   assert.equal((await get('/transmissoes')).status, 401);
   assert.equal((await get('/transmissoes', 'errada')).status, 401);
   const d = await get('/transmissoes', 'segredo').then((r) => r.json());
-  assert.deepEqual(d.projects.map((p) => p.name), ['Jogo A']);
-  assert.equal(d.projects[0].videos, 2);
+  assert.deepEqual(d.projects.map((p) => [p.name, p.videos]), [['Jogo A', 2], ['Final', 1]]);
 });
 
 test('quem vem pelo link não altera nada: só Baixar, e renomear replay não existe mais', async () => {
@@ -110,7 +114,7 @@ test('quem vem pelo link não altera nada: só Baixar, e renomear replay não ex
 
 test('renomear e excluir pasta: só com senha; sem lixeira, a pasta some do site', async () => {
   assert.equal((await folderPost('/pasta/renomear', { id: 'PASTA_LANCES1', nome: 'X' }, 'errada')).status, 401);
-  assert.equal((await folderPost('/pasta/excluir', { id: 'TRANS_0000001' }, 'segredo')).status, 404, 'o projeto não é pasta do site');
+  assert.equal((await folderPost('/pasta/excluir', { id: 'TRANS_0000001' }, 'segredo').then((x) => x.json())).ok, false, 'projeto com pastas dentro não é excluído');
   const r = await folderPost('/pasta/renomear', { id: 'PASTA_LANCES1', nome: 'Final Sub 13' }, 'segredo').then((x) => x.json());
   assert.equal(r.ok, true);
   assert.equal((await get('/drive?p=PASTA_LANCES1').then((x) => x.json())).project, 'Final Sub 13');
@@ -118,5 +122,5 @@ test('renomear e excluir pasta: só com senha; sem lixeira, a pasta some do site
   assert.deepEqual(del, { ok: true, trashed: false });
   assert.equal(renamed.at(-1).name, '[excluída] Final Sub 13');
   assert.equal((await get('/drive?p=PASTA_LANCES1').then((x) => x.json())).available, false, 'o link para de funcionar');
-  assert.deepEqual((await get('/transmissoes', 'segredo').then((x) => x.json())).projects, []);
+  assert.deepEqual((await get('/transmissoes', 'segredo').then((x) => x.json())).projects.map((p) => p.name), ['Final']);
 });

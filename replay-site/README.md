@@ -20,8 +20,8 @@ Abre na transmissão mais recente; no topo dá para escolher as anteriores. Fica
 ## Acesso
 
 - **Sem link** (`/`): página em branco. Ninguém vê nada.
-- **Link de uma pasta** (`/?p=<id>`): só aquela pasta, sem botão de outras e sem editar nada. As pastas são as
-  subpastas de cada projeto (ex.: REPLAYS › Projeto › **Círculo Militar X Santo André**).
+- **Link de uma pasta** (`/?p=<id>`): só aquela pasta, sem botão de outras e sem editar nada. Vale a pasta
+  do projeto (o link que o Estúdio dá, com as subpastas dela) ou uma subpasta.
 - **`/todas`** (com senha `ADMIN_PASSWORD`, ou a `EDIT_PASSWORD` se não houver): todas as pastas, cada uma com ⋮ →
   copiar link, renomear, excluir pasta e conteúdo. Excluir manda para a lixeira do Drive; se o Google recusar (a
   conta de serviço não é a dona da pasta), a pasta vira "[excluída] …" no Drive e some do site.
