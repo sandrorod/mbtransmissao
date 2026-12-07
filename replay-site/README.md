@@ -43,9 +43,9 @@ O Drive é consultado no máximo a cada 10 s (cache), não a cada visitante.
 
 Teste local: `DRIVE_FOLDER_ID=… GOOGLE_API_KEY=… PORT=8080 node server.mjs`.
 
-## Renomear vídeos pelo site (opcional)
+## Renomear e excluir pastas em /todas (opcional)
 
-O site só lê o Drive. Para o lápis ✏️ aparecer e o nome mudar no próprio Drive:
+O site só lê o Drive. Para renomear e excluir pastas em `/todas` (se faltar algo, a página mostra o que é):
 
 1. **Google Cloud** (mesmo projeto da chave de API) › IAM e administrador › **Contas de serviço** › Criar conta de
    serviço (qualquer nome, sem papéis). Na conta criada: **Chaves › Adicionar chave › JSON** — baixa um arquivo.
@@ -53,7 +53,7 @@ O site só lê o Drive. Para o lápis ✏️ aparecer e o nome mudar no próprio
    (`…@….iam.gserviceaccount.com`) como **Editor**.
 3. **Easypanel** — no serviço, Ambiente:
    - `GOOGLE_SERVICE_ACCOUNT=<o conteúdo inteiro do arquivo JSON>` (ou ele em base64)
-   - `EDIT_PASSWORD=<uma senha>` — o site pede essa senha na primeira vez que alguém renomeia (fica guardada naquele navegador).
+   - `ADMIN_PASSWORD=<uma senha>` — a senha de `/todas` (a antiga `EDIT_PASSWORD` também vale).
    Depois, **Deploy**.
 
 Sem essas duas variáveis o site continua só de leitura. Renomear muda só o arquivo no Drive: o nome no app/Estúdio

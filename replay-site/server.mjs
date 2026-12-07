@@ -14,7 +14,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pageHtml, pageScript } from './page.mjs';
 import { masterHtml, masterScript } from './master.mjs';
-import { adminEnabled, checkAdmin, cleanFileName, editEnabled, readJson, renameFile, trashFile } from './drive-edit.mjs';
+import { adminEnabled, checkAdmin, cleanFileName, editEnabled, editProblem, readJson, renameFile, trashFile } from './drive-edit.mjs';
 
 const ROOT = process.env.DRIVE_FOLDER_ID ?? '';
 const KEY = process.env.GOOGLE_API_KEY ?? '';
@@ -263,7 +263,8 @@ export const server = http.createServer(async (req, res) => {
         await new Promise((r) => setTimeout(r, 1000));
         return json(res, 401, { available: false, senha: true, error: 'Senha errada.' });
       }
-      return json(res, 200, { available: true, edit: editEnabled, projects: await overview() });
+      const [problem, projects] = await Promise.all([editProblem(ROOT), overview()]);
+      return json(res, 200, { available: true, edit: editEnabled && !problem, editProblem: problem, projects });
     }
     if (path === '/app.js') {
       res.writeHead(200, { ...SECURITY, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });

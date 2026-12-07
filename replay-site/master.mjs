@@ -17,6 +17,8 @@ const MASTER_CSS = `
   .pill { padding: 2px 9px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .pill b { color: var(--text); font-weight: 700; }
   .pill.err { color: #fca5a5; }
+  .notice { margin: 0 0 18px; padding: 12px 16px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px #fca5a5; color: #fca5a5; font-size: 14px; overflow-wrap: anywhere; }
+  .notice[hidden] { display: none; }
   .card-wrap { position: relative; min-width: 0; }
   .dots { position: absolute; top: 8px; right: 8px; z-index: 3; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 10px; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
   .dots svg { width: 20px; height: 20px; }
@@ -55,6 +57,7 @@ export function masterHtml({ siteName }) {
   </div>
 </div></header>
 <main>
+  <p class="notice" id="aviso" role="alert" hidden></p>
   <h2 class="section-title" id="secao"></h2>
   <section class="grid" id="lista" aria-live="polite"></section>
 </main>
@@ -155,6 +158,8 @@ export function masterScript() {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.remove(), 3500);
   };
+  /** Erro: fica na tela até fechar (no aviso rápido não dava tempo de ler). Senha errada já aparece no formulário. */
+  const fail = (e) => { if (!document.querySelector('.login')) window.alert(String((e && e.message) || e)); };
   const copyLink = async (p) => {
     const url = linkOf(p);
     try { await navigator.clipboard.writeText(url); toast('Link copiado: ' + p.name); }
@@ -174,7 +179,7 @@ export function masterScript() {
     const nome = window.prompt('Novo nome da pasta:', p.name);
     if (nome === null || !nome.trim() || nome.trim() === p.name) return;
     try { await post('/pasta/renomear', { id: p.id, nome: nome.trim() }); toast('Pasta renomeada'); shown = ''; load(); }
-    catch (e) { toast(String((e && e.message) || e)); }
+    catch (e) { fail(e); }
   };
   const deleteFolder = async (p) => {
     if (!window.confirm('Excluir a pasta "' + p.name + '" e todos os ' + plural(p.videos, 'replay', 'replays') + ' dela?\\n\\nO link desta pasta para de funcionar.')) return;
@@ -182,7 +187,7 @@ export function masterScript() {
       const d = await post('/pasta/excluir', { id: p.id });
       toast(d.trashed ? 'Pasta enviada para a lixeira do Drive' : 'Pasta excluída do site (no Drive ela ficou como "[excluída] ' + p.name + '"; apague lá quando quiser)');
       shown = ''; load();
-    } catch (e) { toast(String((e && e.message) || e)); }
+    } catch (e) { fail(e); }
   };
   const askPassword = (msg) => {
     const input = el('input', { type: 'password', placeholder: 'Senha', autocomplete: 'current-password', 'aria-label': 'Senha' });
@@ -204,7 +209,7 @@ export function masterScript() {
     const all = data;
     const items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
     sub.textContent = plural(all.length, 'pasta', 'pastas') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
-    const key = JSON.stringify([q, items.map((p) => [p.id, p.videos, p.lastAt, p.cover, p.error])]);
+    const key = JSON.stringify([q, items.map((p) => [p.id, p.name, p.videos, p.lastAt, p.cover, p.error])]);
     if (key === shown) return;
     shown = key;
     section.textContent = items.length ? 'Pastas salvas no Drive' : '';
@@ -219,6 +224,8 @@ export function masterScript() {
       if (d.senha) { data = null; return askPassword('Senha errada.'); }
       if (!d.available) throw new Error(d.error || 'Indisponível no momento.');
       data = d.projects;
+      $('aviso').hidden = !d.editProblem;
+      $('aviso').textContent = d.editProblem ? 'Renomear e excluir não vão funcionar: ' + d.editProblem : '';
       render();
     } catch (e) {
       if (data) return;

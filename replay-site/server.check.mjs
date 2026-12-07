@@ -19,6 +19,7 @@ const tree = {
   ],
   SUB_QUARTO_01: [{ id: 'VID_QUARTO_01', name: 'Toco.mp4', mimeType: 'video/mp4', size: '50', createdTime: '2026-11-30T10:03:00Z' }],
 };
+const rootEditable = process.env.TESTE_SEM_EDITOR !== '1';
 const renamed = [];
 let fake, site, base;
 
@@ -35,6 +36,10 @@ before(async () => {
       return res.end(JSON.stringify({ access_token: 'tok', expires_in: 3600 }));
     }
     const m = /^\/drive\/files\/([\w-]+)$/.exec(u.pathname);
+    if (m && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ capabilities: { canEdit: rootEditable } }));
+    }
     if (m && req.method === 'PATCH') {
       let body = '';
       req.on('data', (c) => (body += c));
@@ -57,7 +62,7 @@ before(async () => {
   const account = { client_email: 'site@teste.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: f + '/token' };
   Object.assign(process.env, {
     NODE_ENV: 'test', DRIVE_FOLDER_ID: 'ROOTFOLDER01', GOOGLE_API_KEY: 'k', DRIVE_API_BASE: f + '/drive',
-    GOOGLE_SERVICE_ACCOUNT: Buffer.from(JSON.stringify(account)).toString('base64'), EDIT_PASSWORD: 'segredo', DRIVE_EDIT_BASE: f + '/drive',
+    GOOGLE_SERVICE_ACCOUNT: Buffer.from(JSON.stringify(account)).toString('base64'), ADMIN_PASSWORD: 'segredo', DRIVE_EDIT_BASE: f + '/drive',
   });
   ({ server: site } = await import('./server.mjs'));
   await new Promise((r) => site.listen(0, r));
@@ -104,6 +109,9 @@ test('/todas: só com senha, lista as subpastas e o projeto com vídeos soltos',
   assert.equal((await get('/transmissoes', 'errada')).status, 401);
   const d = await get('/transmissoes', 'segredo').then((r) => r.json());
   assert.deepEqual(d.projects.map((p) => [p.name, p.videos]), [['Jogo A', 2], ['Final', 1]]);
+  assert.equal(d.edit, rootEditable);
+  if (rootEditable) assert.equal(d.editProblem, null);
+  else assert.match(d.editProblem, /site@teste.* como Editor/);
 });
 
 test('quem vem pelo link não altera nada: só Baixar, e renomear replay não existe mais', async () => {

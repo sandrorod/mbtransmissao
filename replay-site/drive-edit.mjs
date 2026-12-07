@@ -4,8 +4,8 @@
 //
 // Variáveis de ambiente:
 //   GOOGLE_SERVICE_ACCOUNT  o JSON da chave da conta de serviço (inteiro, ou em base64)
-//   EDIT_PASSWORD           senha pedida no site para renomear
-// Sem as duas, o site fica só de leitura (o lápis nem aparece).
+//   ADMIN_PASSWORD          senha da página /todas (sem ela vale a EDIT_PASSWORD)
+// Sem a conta e uma das senhas, o site fica só de leitura.
 import { createSign, timingSafeEqual } from 'node:crypto';
 
 const DRIVE = process.env.DRIVE_EDIT_BASE || 'https://www.googleapis.com/drive/v3'; // DRIVE_EDIT_BASE: só para testes
@@ -29,8 +29,8 @@ const adminPassword = process.env.ADMIN_PASSWORD || password;
 
 if (process.env.GOOGLE_SERVICE_ACCOUNT && !account) console.warn('[edição] GOOGLE_SERVICE_ACCOUNT inválida: o site fica só de leitura.');
 
-/** O site pode renomear? (conta de serviço e senha configuradas) */
-export const editEnabled = Boolean(account && password);
+/** O site pode renomear e excluir? (conta de serviço e a senha de /todas configuradas) */
+export const editEnabled = Boolean(account && adminPassword);
 /** E-mail com quem compartilhar a pasta do Drive como Editor. */
 export const editAccountEmail = account?.client_email ?? null;
 
@@ -44,13 +44,6 @@ const same = (given, expected) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 export const checkAdmin = (given) => same(given, adminPassword);
-
-export function checkPassword(given) {
-  if (!editEnabled || typeof given !== 'string') return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(password);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 const b64url = (data) => Buffer.from(data).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 
@@ -72,6 +65,29 @@ async function accessToken() {
   if (!res.ok || !body.access_token) throw new Error(`Google recusou a conta de serviço (${res.status}${body.error ? `: ${body.error}` : ''}).`);
   cached = { token: body.access_token, until: Date.now() + (Number(body.expires_in ?? 3600) - 120) * 1000 };
   return cached.token;
+}
+
+/** Por que não dá para renomear/excluir dentro da pasta principal (null = está tudo certo). Vale por 1 minuto. */
+let problemCache = { at: 0, value: null };
+export async function editProblem(rootId) {
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT) return 'falta a variável GOOGLE_SERVICE_ACCOUNT no Easypanel.';
+  if (!account) return 'a variável GOOGLE_SERVICE_ACCOUNT no Easypanel está inválida: cole o arquivo JSON inteiro.';
+  if (problemCache.at && Date.now() - problemCache.at < 60_000) return problemCache.value;
+  let value = null;
+  try {
+    const res = await fetch(`${DRIVE}/files/${encodeURIComponent(rootId)}?supportsAllDrives=true&fields=capabilities(canEdit)`, {
+      headers: { Authorization: `Bearer ${await accessToken()}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const detail = await res.text();
+    if (/has not been used|SERVICE_DISABLED|accessNotConfigured/i.test(detail)) value = 'a Google Drive API está desativada no projeto da conta de serviço.';
+    else if (res.status === 404 || res.status === 403 || (res.ok && !JSON.parse(detail).capabilities?.canEdit)) value = `compartilhe a pasta principal do Drive com ${account.client_email} como Editor.`;
+    else if (!res.ok) value = `Google Drive ${res.status}: ${detail.slice(0, 200)}`;
+  } catch (e) {
+    value = e instanceof Error ? e.message : String(e);
+  }
+  problemCache = { at: Date.now(), value };
+  return value;
 }
 
 /** Nome digitado → nome de arquivo seguro, mantendo a extensão do original. */
