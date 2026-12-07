@@ -29,6 +29,19 @@ const visible = (f) => !String(f.name ?? '').startsWith(HIDDEN_PREFIX);
 
 if (!ROOT || !KEY) console.warn('[replay-site] Falta DRIVE_FOLDER_ID e/ou GOOGLE_API_KEY: a página vai mostrar o erro.');
 
+/**
+ * O que acabou de ser mudado por /todas. O Drive às vezes demora a mostrar a mudança na listagem: por 1 minuto vale o
+ * que foi feito aqui (senão a pasta excluída voltava a aparecer, ou com o nome antigo).
+ */
+const recentEdits = new Map(); // id -> { name (null = excluída), until }
+const remember = (id, name) => recentEdits.set(id, { name, until: Date.now() + 60_000 });
+function withEdits(list) {
+  for (const [id, e] of recentEdits) if (Date.now() > e.until) recentEdits.delete(id);
+  return list
+    .filter((f) => recentEdits.get(f.id)?.name !== null)
+    .map((f) => (recentEdits.has(f.id) ? { ...f, name: recentEdits.get(f.id).name } : f));
+}
+
 /** Arquivos de uma pasta (só o que é público: a chave de API não enxerga o resto). */
 async function children(parent, order = 'createdTime desc') {
   if (!ROOT || !KEY) throw new Error('Site sem configuração: falta DRIVE_FOLDER_ID e/ou GOOGLE_API_KEY no Easypanel.');
@@ -50,7 +63,7 @@ async function children(parent, order = 'createdTime desc') {
     if (res.status === 404 || res.status === 403) throw new Error(`Pasta do Drive sem acesso público (${res.status}). Compartilhe a pasta como "Qualquer pessoa com o link".`);
     throw new Error(`Google Drive ${res.status}: ${detail}`);
   }
-  return (await res.json()).files ?? [];
+  return withEdits((await res.json()).files ?? []);
 }
 
 const isVideo = (f) => typeof f.mimeType === 'string' && f.mimeType.startsWith('video/');
@@ -132,8 +145,15 @@ async function listing(folderId) {
   return value;
 }
 
-/** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
+/** Várias abas pedindo ao mesmo tempo: uma consulta só ao Drive. */
+let overviewRunning = null;
 async function overview() {
+  overviewRunning ??= readOverview().finally(() => { overviewRunning = null; });
+  return withEdits(await overviewRunning).filter(visible);
+}
+
+/** Resumo de cada transmissão para a página "Todas" (/todas): contagem por pasta, tamanho e capa. */
+async function readOverview() {
   const list = (await folders()).filter((f) => !f.top || f.loose);
   const out = new Array(list.length);
   let next = 0;
@@ -317,16 +337,19 @@ async function folderAction(req, res, action) {
       const name = cleanFileName(body.nome, '');
       if (!name) return json(res, 400, { ok: false, error: 'Digite um nome.' });
       const saved = await renameFile(id, name);
+      remember(id, saved);
       forgetFolders();
       return json(res, 200, { ok: true, name: saved });
     }
     // Excluir o projeto levaria junto as pastas dos outros cartões.
     if (folder.subs) return json(res, 200, { ok: false, error: 'Esta pasta tem outras pastas dentro. Exclua primeiro as de dentro.' });
     if (await trashFile(id)) {
+      remember(id, null);
       forgetFolders();
       return json(res, 200, { ok: true, trashed: true });
     }
     await renameFile(id, HIDDEN_PREFIX + folder.name);
+    remember(id, null);
     forgetFolders();
     return json(res, 200, { ok: true, trashed: false });
   } catch (e) {

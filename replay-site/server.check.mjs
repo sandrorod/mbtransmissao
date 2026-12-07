@@ -48,7 +48,7 @@ before(async () => {
         // Conta de serviço não é dona: o Google recusa mandar para a lixeira
         if (b.trashed) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{}'); }
         renamed.push({ id: m[1], name: b.name });
-        for (const list of Object.values(tree)) for (const f of list) if (f.id === m[1]) f.name = b.name;
+        // Drive atrasado: a listagem continua com o nome antigo; o site tem que mostrar a mudança mesmo assim
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ id: m[1], name: b.name }));
       });

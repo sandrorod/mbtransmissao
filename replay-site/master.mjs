@@ -178,7 +178,12 @@ export function masterScript() {
   const renameFolder = async (p) => {
     const nome = window.prompt('Novo nome da pasta:', p.name);
     if (nome === null || !nome.trim() || nome.trim() === p.name) return;
-    try { await post('/pasta/renomear', { id: p.id, nome: nome.trim() }); toast('Pasta renomeada'); shown = ''; load(); }
+    try {
+      const d = await post('/pasta/renomear', { id: p.id, nome: nome.trim() });
+      toast('Pasta renomeada');
+      if (data) { data = data.map((x) => x.id === p.id ? { ...x, name: d.name } : x); render(); }
+      load();
+    }
     catch (e) { fail(e); }
   };
   const deleteFolder = async (p) => {
@@ -186,7 +191,8 @@ export function masterScript() {
     try {
       const d = await post('/pasta/excluir', { id: p.id });
       toast(d.trashed ? 'Pasta enviada para a lixeira do Drive' : 'Pasta excluída do site (no Drive ela ficou como "[excluída] ' + p.name + '"; apague lá quando quiser)');
-      shown = ''; load();
+      if (data) { data = data.filter((x) => x.id !== p.id); render(); }
+      load();
     } catch (e) { fail(e); }
   };
   const askPassword = (msg) => {
@@ -209,7 +215,7 @@ export function masterScript() {
     const all = data;
     const items = all.filter((p) => !q || p.name.toLowerCase().includes(q));
     sub.textContent = plural(all.length, 'pasta', 'pastas') + ' · ' + plural(all.reduce((s, p) => s + p.videos, 0), 'replay', 'replays');
-    const key = JSON.stringify([q, items.map((p) => [p.id, p.name, p.videos, p.lastAt, p.cover, p.error])]);
+    const key = JSON.stringify([q, items]);
     if (key === shown) return;
     shown = key;
     section.textContent = items.length ? 'Pastas salvas no Drive' : '';
@@ -217,10 +223,15 @@ export function masterScript() {
     else if (!items.length) list.replaceChildren(state('', 'search', 'Nada encontrado', 'Tente outro nome.'));
     else list.replaceChildren(...items.map(card));
   };
+  // Só vale a resposta do último pedido (uma antiga não desfaz na tela o que acabou de ser renomeado/excluído)
+  let last = 0, busy = false;
   const load = async () => {
+    const mine = ++last;
+    busy = true;
     try {
       if (!senha()) return askPassword();
-      const d = await fetch('/transmissoes', { cache: 'no-store', headers: { 'X-Senha': senha() } }).then((r) => r.json());
+      const d = await fetch('/transmissoes', { cache: 'no-store', headers: { 'X-Senha': senha() }, signal: AbortSignal.timeout(60000) }).then((r) => r.json());
+      if (mine !== last) return;
       if (d.senha) { data = null; return askPassword('Senha errada.'); }
       if (!d.available) throw new Error(d.error || 'Indisponível no momento.');
       data = d.projects;
@@ -228,17 +239,20 @@ export function masterScript() {
       $('aviso').textContent = d.editProblem ? 'Renomear e excluir não vão funcionar: ' + d.editProblem : '';
       render();
     } catch (e) {
-      if (data) return;
+      if (data || mine !== last) return;
       sub.textContent = 'Indisponível';
       list.replaceChildren(state('error', 'alert', 'Não deu para carregar as transmissões', String((e && e.message) || e)));
+    } finally {
+      if (mine === last) busy = false;
     }
   };
   list.replaceChildren(...Array.from({ length: 6 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'thumb' }), el('div', { class: 'bar' }), el('div', { class: 'bar' }))));
   search.addEventListener('input', () => { shown = ''; if (data) render(); });
   load();
-  // Atualiza sozinho, mas não com um menu aberto ou na tela da senha
+  // Atualiza sozinho a cada 5 s com a página à vista (e na hora ao voltar para ela), menos com um menu aberto ou na
+  // tela da senha. Só redesenha se algo mudou.
   const quiet = () => document.querySelector('.menu:not([hidden])') || document.querySelector('.login');
-  setInterval(() => { if (!quiet()) load(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !quiet()) load(); });
+  setInterval(() => { if (!busy && !document.hidden && !quiet()) load(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !busy && !quiet()) load(); });
 })();`;
 }
